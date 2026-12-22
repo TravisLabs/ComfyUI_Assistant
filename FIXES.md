@@ -73,3 +73,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `routes.py`: Validated non-`None` `count` as an integer before calling `websearch.search()`, returning JSON 400 on `(TypeError, ValueError)`.
   - `tests/test_routes.py`: Added `test_websearch_invalid_count_returns_400`.
+
+## 10. `TypeError` in `providers.context_window()` on non-scalar JSON values
+
+- **Why:** Both the `lmstudio` and `ollama` branches called `int(value)` while only catching `(aiohttp.ClientError, asyncio.TimeoutError, ValueError)`. A `null`, list, or dict JSON value escaped as `TypeError`.
+- **What:**
+  - `providers.py`: Reused `_positive_int(...)` and included `TypeError` in both exception clauses. In the `ollama` branch, skip non-positive/invalid `*.context_length` entries and continue checking fallback keys.
+  - `tests/test_provider_parsing.py`: Added `test_context_window_ignores_non_scalar_json_values`.

@@ -601,6 +601,29 @@ class ResolvedMaxTokensTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await providers.resolved_max_tokens(config), 10000)
         probe.assert_awaited_once()
 
+    async def test_context_window_ignores_non_scalar_json_values(self):
+        class FakeResponse:
+            status = 200
+            def __init__(self, payload): self._payload = payload
+            async def json(self): return self._payload
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+
+        class FakeSession:
+            def __init__(self, payload): self._payload = payload
+            def get(self, *args, **kwargs): return FakeResponse(self._payload)
+            def post(self, *args, **kwargs): return FakeResponse(self._payload)
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+
+        ollama_payload = {"model_info": {"llama.context_length": None, "context_length": [4096]}}
+        with patch.object(providers.aiohttp, "ClientSession", return_value=FakeSession(ollama_payload)):
+            self.assertIsNone(await providers.context_window({"provider": "ollama", "base_url": "http://x/v1"}, "m"))
+
+        lms_payload = {"data": [{"id": "m", "loaded_context_length": {"bad": 1}}]}
+        with patch.object(providers.aiohttp, "ClientSession", return_value=FakeSession(lms_payload)):
+            self.assertIsNone(await providers.context_window({"provider": "lmstudio", "base_url": "http://x/v1"}, "m"))
+
 
 if __name__ == "__main__":
     unittest.main()

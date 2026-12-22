@@ -754,8 +754,8 @@ async def context_window(config: Mapping[str, Any], model: str) -> int | None:
                         for item in payload.get("data", []) if isinstance(payload, Mapping) else []:
                             if isinstance(item, Mapping) and item.get("id") == model:
                                 value = item.get("loaded_context_length") or item.get("max_context_length")
-                                return int(value) if value else None
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+                                return _positive_int(value) or None
+        except (aiohttp.ClientError, asyncio.TimeoutError, TypeError, ValueError):
             return None
         return None
     if provider == "ollama":
@@ -767,10 +767,12 @@ async def context_window(config: Mapping[str, Any], model: str) -> int | None:
                         info = payload.get("model_info") if isinstance(payload, Mapping) else {}
                         for key, value in (info or {}).items():
                             if key.endswith(".context_length"):
-                                return int(value)
+                                parsed = _positive_int(value)
+                                if parsed:
+                                    return parsed
                         if isinstance(info, Mapping) and info.get("context_length"):
-                            return int(info["context_length"])
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+                            return _positive_int(info["context_length"]) or None
+        except (aiohttp.ClientError, asyncio.TimeoutError, TypeError, ValueError):
             return None
         return None
     return None
