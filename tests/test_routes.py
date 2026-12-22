@@ -148,3 +148,24 @@ class RouteValidationTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(self.routes_module.experience, "relevant", return_value=[]) as exp_rel:
             await self.handler("experience_relevant")(Mock(json=AsyncMock(return_value={"task": "img2img"})))
         self.assertEqual(exp_rel.call_args.args[1], 0)
+
+    async def test_resolve_embedding_model_errors_return_502(self):
+        self.config.resolved.return_value = {"memory": {"enabled": True, "embed": {"enabled": True, "model": ""}}}
+        with patch.object(self.routes_module.providers, "embedding_connection", return_value={}), \
+                patch.object(self.routes_module.providers, "resolve_embedding_model",
+                             new=AsyncMock(side_effect=RuntimeError("provider down"))), \
+                patch.object(self.routes_module.memory, "set_embed_error") as mem_err, \
+                patch.object(self.routes_module.memory, "vector_stats", return_value={}), \
+                patch.object(self.routes_module.experience, "set_embed_error") as exp_err, \
+                patch.object(self.routes_module.experience, "vector_stats", return_value={}), \
+                patch.object(self.routes_module.kb, "_embed_settings", return_value=({}, "")):
+            r_mem = await self.handler("memory_reindex")(Mock())
+            r_exp = await self.handler("experience_reindex")(Mock())
+            r_kb = await self.handler("kb_embedding_confirm")(Mock(json=AsyncMock(return_value={
+                "action": "reuse", "previous_identity": "a", "current_identity": "b",
+            })))
+        self.assertEqual(r_mem.status, 502)
+        self.assertEqual(r_exp.status, 502)
+        self.assertEqual(r_kb.status, 502)
+        mem_err.assert_called_once_with("provider down")
+        exp_err.assert_called_once_with("provider down")

@@ -337,7 +337,10 @@ async def kb_embedding_confirm(request: web.Request) -> web.Response:
     if config is None or not expected_previous or not expected_current or action not in {"reuse", "rebuild"}:
         return web.json_response({"error": "Embedding compatibility details are missing or stale."}, status=409)
     connection = providers.embedding_connection(config)
-    model = await providers.resolve_embedding_model(connection, configured_model)
+    try:
+        model = await providers.resolve_embedding_model(connection, configured_model)
+    except Exception as exc:
+        return web.json_response({"error": f"Failed to resolve embedding model: {exc}"}, status=502)
     if not model:
         return web.json_response({"error": "The configured embedding model is unavailable."}, status=409)
     identity = providers.embedding_identity(connection, model)
@@ -487,14 +490,14 @@ async def memory_reindex(_request: web.Request) -> web.Response:
     if _memory_embed_settings(config) is None:
         return web.json_response({"indexed": 0, "reason": "disabled", "embedding": await asyncio.to_thread(memory.vector_stats)})
     connection = providers.embedding_connection(config)
-    model = await providers.resolve_embedding_model(connection, str((config.get("memory", {}).get("embed") or {}).get("model") or ""))
-    if not model:
-        return web.json_response({"indexed": 0, "reason": "no embedding model", "embedding": await asyncio.to_thread(memory.vector_stats)})
-    identity = providers.embedding_identity(connection, model)
-    await asyncio.to_thread(memory.ensure_embed_model, model, identity)
-    pending = await asyncio.to_thread(memory.pending_lessons)
     indexed = 0
     try:
+        model = await providers.resolve_embedding_model(connection, str((config.get("memory", {}).get("embed") or {}).get("model") or ""))
+        if not model:
+            return web.json_response({"indexed": 0, "reason": "no embedding model", "embedding": await asyncio.to_thread(memory.vector_stats)})
+        identity = providers.embedding_identity(connection, model)
+        await asyncio.to_thread(memory.ensure_embed_model, model, identity)
+        pending = await asyncio.to_thread(memory.pending_lessons)
         for lesson_id, text in pending:
             vectors = await providers.embed(connection, [text], model)
             if vectors and vectors[0]:
@@ -637,16 +640,16 @@ async def experience_reindex(_request: web.Request) -> web.Response:
         )
     embed = config.get("memory", {}).get("embed", {}) or {}
     connection = providers.embedding_connection(config)
-    model = await providers.resolve_embedding_model(connection, str(embed.get("model") or ""))
-    if not model:
-        return web.json_response(
-            {"indexed": 0, "reason": "no embedding model", "embedding": await asyncio.to_thread(experience.vector_stats)}
-        )
-    identity = providers.embedding_identity(connection, model)
-    await asyncio.to_thread(experience.ensure_embed_model, model, identity)
-    pending = await asyncio.to_thread(experience.pending_experiences)
     indexed = 0
     try:
+        model = await providers.resolve_embedding_model(connection, str(embed.get("model") or ""))
+        if not model:
+            return web.json_response(
+                {"indexed": 0, "reason": "no embedding model", "embedding": await asyncio.to_thread(experience.vector_stats)}
+            )
+        identity = providers.embedding_identity(connection, model)
+        await asyncio.to_thread(experience.ensure_embed_model, model, identity)
+        pending = await asyncio.to_thread(experience.pending_experiences)
         for experience_id, text in pending:
             if not text.strip():
                 continue

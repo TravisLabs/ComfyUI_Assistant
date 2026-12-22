@@ -31,3 +31,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `kb.py`: Added `LIMIT ?` to the `source_kind = 'node'` query when `limit` is positive, guarded the `pack` query with `not limit or len(results) < limit`, and replaced `max(1, limit - len(results))` with `limit - len(results)`.
   - `tests/test_storage.py`: Added `test_node_docs_respects_limit`.
+
+## 4. Unhandled `resolve_embedding_model()` errors returning HTTP 500
+
+- **Why:** In `kb_embedding_confirm`, `memory_reindex`, and `experience_reindex`, `providers.resolve_embedding_model()` ran outside `try/except`. When the embedding backend was unreachable or errored, the exception escaped as an HTTP 500 without recording the error.
+- **What:**
+  - `routes.py`: Caught exceptions from `resolve_embedding_model()` in `kb_embedding_confirm` (returning JSON 502), and moved model resolution inside the existing `try/except` blocks of `memory_reindex` and `experience_reindex` so `set_embed_error()` is called and JSON 502 is returned.
+  - `tests/test_routes.py`: Added `test_resolve_embedding_model_errors_return_502`.
