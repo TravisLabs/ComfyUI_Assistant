@@ -32,6 +32,15 @@ class DebugLockingTest(unittest.TestCase):
 
                 self.assertEqual(errors, [])
                 self.assertTrue(os.path.exists(log_path))
+                import json
+                parsed = []
+                for path in (log_path + ".1", log_path):
+                    if os.path.exists(path):
+                        with open(path, "r", encoding="utf-8") as handle:
+                            for line in handle:
+                                parsed.append(json.loads(line))
+                self.assertGreater(len(parsed), 0)
+                self.assertTrue(all(item["category"] == "cat" for item in parsed))
                 debug.clear()
                 self.assertFalse(os.path.exists(log_path))
                 self.assertFalse(os.path.exists(log_path + ".1"))

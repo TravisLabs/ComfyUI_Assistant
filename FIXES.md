@@ -8,7 +8,7 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `routes.py`: Changed omitted/`None` defaults to `6` (`docs_search`), `8` (`docs_node`), and `8` (`memory_search`) while preserving explicit `0`.
   - `web/chatbot.js`: Applied advertised defaults in `searchInstalledNodes` (25), `searchDocs` (6), `getNodeDocs` (8), `searchMemory` (8), and `recallExperience` (5) when `limit` is omitted, `null`, `0`, or negative.
-  - `debug.py`: Added `limits` to `_config_summary()`.
+  - `debug.py`: Added `limits` to `_config_summary()` (reported under `config.flags.limits`).
   - `tests/test_routes.py`, `tests/test_chatbot.cjs`: Added regression tests.
 
 ## 1. `extractInlineActions()` crash on `null` / non-object JSON blocks
@@ -146,3 +146,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `routes.py`: Rejected `isinstance(..., (bool, float))` with HTTP 400 in `web_search`, `kb_rebuild`, and `kb_sync_official`.
   - `tests/test_routes.py`: Extended `test_invalid_refresh_days_returns_400` and `test_websearch_invalid_count_returns_400`.
+
+## 20. Test integrity check and `FIXES.md` path accuracy
+
+- **Why:** `FIXES.md` did not specify that `_config_summary()` nests `limits` under `config.flags.limits`, and `test_concurrent_log_and_rotate_do_not_drop_or_corrupt` only checked file existence rather than verifying written JSON lines.
+- **What:**
+  - `FIXES.md`: Clarified `config.flags.limits` under item 0.
+  - `tests/test_debug_console.py`: Parsed every line across `debug.log.1` and `debug.log` as valid JSON in `test_concurrent_log_and_rotate_do_not_drop_or_corrupt`.
