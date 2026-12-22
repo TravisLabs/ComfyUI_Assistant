@@ -25,9 +25,12 @@ _events: deque[dict[str, Any]] | None = None
 
 def _buffer() -> deque[dict[str, Any]]:
     global _events
+    size = _limit("debug_max_events", 100000)
+    maxlen = None if size <= 0 else size
     if _events is None:
-        size = _limit("debug_max_events", 100000)
-        _events = deque() if size <= 0 else deque(maxlen=size)
+        _events = deque(maxlen=maxlen)
+    elif _events.maxlen != maxlen:
+        _events = deque(_events, maxlen=maxlen)
     return _events
 
 

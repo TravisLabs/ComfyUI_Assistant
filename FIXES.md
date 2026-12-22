@@ -87,3 +87,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `providers.py`: Passed `False` to `_release_model_activity()` in the exception branch so the lease is released without marking the model as used (preserving state if a prior call succeeded).
   - `tests/test_provider_parsing.py`: Added `test_embed_failure_does_not_mark_model_used`.
+
+## 12. Ring buffer `maxlen` cached forever in `debug.py` and `console.py`
+
+- **Why:** Both `_buffer()` and `_entries()` only read `limits.debug_max_events` / `limits.console_buffer` on first initialization, so updating those limits at runtime had no effect until restarting ComfyUI.
+- **What:**
+  - `debug.py`, `console.py`: Checked the configured `maxlen` on each access and rebuilt the `deque` with existing entries preserved whenever the limit changes (`0` → `None` unbounded).
+  - `tests/test_debug_console.py`: Added `test_ring_buffers_resize_on_limit_change`.
