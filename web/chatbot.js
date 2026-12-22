@@ -2567,7 +2567,33 @@ async function runTool(name, args) {
 }
 
 function recordToolResult(name, result, toolCallId) {
-  const content = safeStringify(result, name === "get_node_docs" ? 0 : limitSetting("tool_result_chars", 0));
+  const cap = typeof limitSetting === "function" ? limitSetting("tool_result_chars", 0) : 0;
+  let content;
+  if (name === "get_node_docs" && cap > 0 && result && typeof result === "object" && !Array.isArray(result)) {
+    const full = safeStringify(result, 0);
+    if (full.length <= cap) {
+      content = full;
+    } else {
+      const trimmed = { ...result };
+      const results = Array.isArray(result.results) ? [...result.results] : null;
+      const examples = Array.isArray(result.examples) ? [...result.examples] : null;
+      let dropped = false;
+      while (results && results.length && safeStringify({ ...trimmed, results, ...(examples ? { examples } : {}) }, 0).length > cap) {
+        results.pop();
+        dropped = true;
+      }
+      while (examples && examples.length && safeStringify({ ...trimmed, ...(results ? { results } : {}), examples }, 0).length > cap) {
+        examples.pop();
+        dropped = true;
+      }
+      if (results) trimmed.results = results;
+      if (examples) trimmed.examples = examples;
+      if (dropped) trimmed.truncated = true;
+      content = safeStringify(trimmed, 0);
+    }
+  } else {
+    content = safeStringify(result, cap);
+  }
   if (toolCallId) {
     state.messages.push({ role: "tool", tool_call_id: toolCallId, content });
   } else {

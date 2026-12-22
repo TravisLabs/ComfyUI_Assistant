@@ -181,3 +181,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `providers.py`: Accepted `Mapping` values directly, parsed JSON strings (requiring a `dict`), and fell back to `{}` for other types or invalid JSON.
   - `tests/test_provider_parsing.py`: Added `test_anthropic_messages_handles_non_string_tool_arguments`.
+
+## 25. Respect `limits.tool_result_chars` for `get_node_docs` supplementary fields
+
+- **Why:** `recordToolResult()` hardcoded `maxLength = 0` for `get_node_docs` so `result.node` would not be truncated, which also prevented `limits.tool_result_chars` from trimming oversized `results` and `examples` arrays.
+- **What:**
+  - `web/chatbot.js`: When `limits.tool_result_chars` is positive and a `get_node_docs` payload exceeds it, preserved `result.node` and metadata intact while popping trailing entries from `results` and `examples` until within budget (setting `truncated: true` if any were dropped). Guarded `limitSetting` with `typeof limitSetting === "function"` for isolated test contexts.
+  - `tests/test_chatbot.cjs`: Added `"recordToolResult trims get_node_docs supplementary arrays under tool_result_chars while preserving node"`.

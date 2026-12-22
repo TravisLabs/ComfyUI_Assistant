@@ -1321,3 +1321,21 @@ test("runAgent calls prepareContext before subsequent tool-loop turns", async ()
   await c.runAgent();
   assert.deepEqual(JSON.parse(JSON.stringify(events)), ["stream-1", "prepare", "stream-2"]);
 });
+
+test("recordToolResult trims get_node_docs supplementary arrays under tool_result_chars while preserving node", () => {
+  const state = { messages: [], config: { limits: { tool_result_chars: 400 } } };
+  const c = load(["recordToolResult", "safeStringify", "truncate", "limitSetting"], { state });
+  const result = {
+    node_type: "MyNode",
+    verified: true,
+    node: { name: "MyNode", available: true, description: "keep me", input: { required: { x: ["INT"] } } },
+    examples: [{ path: "e1", text: "e".repeat(300) }],
+    results: [{ snippet: "a".repeat(300) }, { snippet: "b".repeat(300) }],
+  };
+  c.recordToolResult("get_node_docs", result, "call-1");
+  const parsed = JSON.parse(state.messages[0].content);
+  assert.deepEqual(parsed.node, result.node);
+  assert.equal(parsed.truncated, true);
+  assert.equal(parsed.results.length, 0);
+  assert.equal(parsed.examples.length, 0);
+});
