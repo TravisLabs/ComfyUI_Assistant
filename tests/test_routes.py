@@ -117,3 +117,34 @@ class RouteValidationTest(unittest.IsolatedAsyncioTestCase):
             response = await self.handler("memory_update")(request)
         self.assertEqual(response.status, 200)
         self.assertTrue(json.loads(response.text)["result"]["merged"])
+
+    async def test_search_routes_apply_default_limits_and_preserve_explicit_zero(self):
+        self.config.resolved.return_value = {}
+        with patch.object(self.routes_module.kb, "search", return_value=[]) as kb_search:
+            await self.handler("docs_search")(Mock(json=AsyncMock(return_value={"query": "flux"})))
+            await self.handler("docs_search")(Mock(json=AsyncMock(return_value={"query": "flux", "limit": None})))
+            await self.handler("docs_search")(Mock(json=AsyncMock(return_value={"query": "flux", "limit": 0})))
+        self.assertEqual([call.args[1] for call in kb_search.call_args_list], [6, 6, 0])
+
+        with patch.object(self.routes_module.kb, "node_docs", return_value={}) as node_docs:
+            await self.handler("docs_node")(Mock(json=AsyncMock(return_value={"type": "KSampler"})))
+            await self.handler("docs_node")(Mock(json=AsyncMock(return_value={"type": "KSampler", "limit": None})))
+            await self.handler("docs_node")(Mock(json=AsyncMock(return_value={"type": "KSampler", "limit": 0})))
+        self.assertEqual([call.args[1] for call in node_docs.call_args_list], [8, 8, 0])
+
+        with patch.object(self.routes_module, "_lesson_vector", new=AsyncMock(return_value=None)), \
+                patch.object(self.routes_module.memory, "search", return_value=[]) as mem_search:
+            await self.handler("memory_search")(Mock(json=AsyncMock(return_value={"query": "vae"})))
+            await self.handler("memory_search")(Mock(json=AsyncMock(return_value={"query": "vae", "limit": None})))
+            await self.handler("memory_search")(Mock(json=AsyncMock(return_value={"query": "vae", "limit": 0})))
+        self.assertEqual([call.args[1] for call in mem_search.call_args_list], [8, 8, 0])
+
+        with patch.object(self.routes_module, "_lesson_vector", new=AsyncMock(return_value=None)), \
+                patch.object(self.routes_module.memory, "relevant", return_value=[]) as mem_rel:
+            await self.handler("memory_relevant")(Mock(json=AsyncMock(return_value={"query": "vae"})))
+        self.assertEqual(mem_rel.call_args.args[1], 0)
+
+        with patch.object(self.routes_module, "_experience_vector", new=AsyncMock(return_value=None)), \
+                patch.object(self.routes_module.experience, "relevant", return_value=[]) as exp_rel:
+            await self.handler("experience_relevant")(Mock(json=AsyncMock(return_value={"task": "img2img"})))
+        self.assertEqual(exp_rel.call_args.args[1], 0)

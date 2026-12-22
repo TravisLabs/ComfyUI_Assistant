@@ -381,7 +381,7 @@ async def docs_search(request: web.Request) -> web.Response:
     if source not in (None, "pack", "official", "node", "example", "registry", "model"):
         source = None
     try:
-        results = await asyncio.to_thread(kb.search, query, _limit_value(payload, "limit", 0), source)
+        results = await asyncio.to_thread(kb.search, query, _limit_value(payload, "limit", 6), source)
         return web.json_response({"results": results})
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
@@ -397,7 +397,7 @@ async def docs_node(request: web.Request) -> web.Response:
     if not node_type:
         return web.json_response({"error": "Missing node type."}, status=400)
     try:
-        result = await asyncio.to_thread(kb.node_docs, node_type, _limit_value(payload, "limit", 0))
+        result = await asyncio.to_thread(kb.node_docs, node_type, _limit_value(payload, "limit", 8))
         return web.json_response(result)
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
@@ -465,7 +465,7 @@ async def memory_search(request: web.Request) -> web.Response:
         return web.json_response({"error": "Invalid JSON body."}, status=400)
     query = str(payload.get("query") or "")
     vector = await _lesson_vector(_effective_config(payload), query)
-    lessons = await asyncio.to_thread(memory.search, query, _limit_value(payload, "limit", 0), vector)
+    lessons = await asyncio.to_thread(memory.search, query, _limit_value(payload, "limit", 8), vector)
     return web.json_response({"lessons": lessons})
 
 

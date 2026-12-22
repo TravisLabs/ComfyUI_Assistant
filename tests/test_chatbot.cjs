@@ -1137,3 +1137,32 @@ test("test suite switches chat owner before it can clear a different workflow", 
   await c.startWorkflowTestSuite();
   assert.deepEqual(switched, ["b"]);
 });
+
+test("lookup tool wrappers apply advertised defaults when limit is omitted, null, or 0", async () => {
+  const sent = [];
+  const fetchApi = async (url, options) => {
+    sent.push({ url, body: JSON.parse(options.body) });
+    return { ok: true, json: async () => ({ results: [], lessons: [], experiences: [] }) };
+  };
+  const defs = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`Node${i}`, { display_name: `Node ${i}` }]));
+  const c = load(["searchDocs", "getNodeDocs", "searchMemory", "recallExperience", "searchInstalledNodes"], {
+    state: {}, api: { fetchApi }, getNodeDefs: async () => defs, experienceLine: (x) => x,
+  });
+
+  await c.searchDocs("flux");
+  await c.searchDocs("flux", null);
+  await c.searchDocs("flux", 0);
+  await c.searchDocs("flux", 3);
+  await c.getNodeDocs("KSampler");
+  await c.getNodeDocs("KSampler", 0);
+  await c.getNodeDocs("KSampler", 2);
+  await c.searchMemory("vae");
+  await c.searchMemory("vae", 0);
+  await c.recallExperience("img2img");
+  await c.recallExperience("img2img", 0);
+
+  assert.deepEqual(sent.map((entry) => entry.body.limit), [6, 6, 6, 3, 8, 8, 2, 8, 8, 5, 5]);
+  assert.equal((await c.searchInstalledNodes("")).count, 25);
+  assert.equal((await c.searchInstalledNodes("", 0)).count, 25);
+  assert.equal((await c.searchInstalledNodes("", 4)).count, 4);
+});

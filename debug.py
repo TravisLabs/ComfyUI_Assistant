@@ -211,6 +211,7 @@ def _config_summary() -> dict[str, Any]:
             "console": config.get("console", {}),
             "unload": config.get("unload", {}),
             "experience": config.get("experience", {}),
+            "limits": config.get("limits", {}),
         },
     }
 

@@ -1194,7 +1194,8 @@ function nodeDetails(id) {
   };
 }
 
-async function searchInstalledNodes(query, limit = 0) {
+async function searchInstalledNodes(query, limit = 25) {
+  const cap = Number(limit) > 0 ? Math.floor(Number(limit)) : 25;
   const defs = await getNodeDefs();
   if (state.nodeSearchCache?.defs !== defs) {
     const entries = Object.entries(defs).map(([type, def]) => ({
@@ -1213,7 +1214,7 @@ async function searchInstalledNodes(query, limit = 0) {
   for (const entry of state.nodeSearchCache.entries) {
     if (!needle || entry.text.includes(needle)) {
       results.push({ ...entry.result });
-      if (limit > 0 && results.length >= limit) break;
+      if (results.length >= cap) break;
     }
   }
   return { count: results.length, results };
@@ -2100,23 +2101,25 @@ async function webSearch(query, count) {
   return { results: payload.results };
 }
 
-async function searchDocs(query, limit, source) {
+async function searchDocs(query, limit = 6, source) {
+  const resolvedLimit = Number(limit) > 0 ? Math.floor(Number(limit)) : 6;
   const response = await assistantFetchApi("/chatbot/docs/search", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query, limit, source }),
+    body: JSON.stringify({ query, limit: resolvedLimit, source }),
   });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
   return { results: payload.results };
 }
 
-async function getNodeDocs(type, limit) {
+async function getNodeDocs(type, limit = 8) {
+  const resolvedLimit = Number(limit) > 0 ? Math.floor(Number(limit)) : 8;
   const verified = state.verifiedNodeTypes ??= new Set();
   const response = await assistantFetchApi("/chatbot/docs/node", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type, limit }),
+    body: JSON.stringify({ type, limit: resolvedLimit }),
   });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
@@ -4383,11 +4386,12 @@ async function rememberLesson(text, tags, pinned) {
   return { ok: true, remembered: text };
 }
 
-async function searchMemory(query, limit) {
+async function searchMemory(query, limit = 8) {
+  const resolvedLimit = Number(limit) > 0 ? Math.floor(Number(limit)) : 8;
   const response = await assistantFetchApi("/chatbot/memory/search", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query, limit }),
+    body: JSON.stringify({ query, limit: resolvedLimit }),
   });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
@@ -4543,11 +4547,12 @@ async function refreshRelevantExperiences(task) {
   }
 }
 
-async function recallExperience(query, limit) {
+async function recallExperience(query, limit = 5) {
+  const resolvedLimit = Number(limit) > 0 ? Math.floor(Number(limit)) : 5;
   const response = await assistantFetchApi("/chatbot/experience/relevant", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ task: query, limit: limit ?? 0 }),
+    body: JSON.stringify({ task: query, limit: resolvedLimit }),
   });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
