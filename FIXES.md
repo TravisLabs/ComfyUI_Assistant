@@ -115,3 +115,13 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `web/chatbot.js`: Floored first and checked `Number.isFinite(parsedLimit) && parsedLimit > 0` in `searchInstalledNodes`, `searchDocs`, `getNodeDocs`, `searchMemory`, and `recallExperience`.
   - `tests/test_chatbot.cjs`: Extended `"lookup tool wrappers apply advertised defaults when limit is omitted, null, or 0"` with `0.5`, `0.9`, `0.2`, and `Infinity`.
+
+## 16. Edge cases in `providers.context_window()` and `_positive_int()`
+
+- **Why:**
+  - Ollama called `(info or {}).items()` before checking `isinstance(info, Mapping)`, raising `AttributeError` on truthy non-mapping `model_info`.
+  - LM Studio's `loaded_context_length or max_context_length` short-circuited on a truthy invalid `loaded_context_length`, dropping a valid `max_context_length`.
+  - `_positive_int(True)` returned `1` because `bool` subclasses `int`.
+- **What:**
+  - `providers.py`: Rejected `bool` in `_positive_int()`, checked `_positive_int(loaded_context_length) or _positive_int(max_context_length) or None` for LM Studio, and guarded the Ollama `model_info` loop with `isinstance(info, Mapping)`.
+  - `tests/test_provider_parsing.py`: Extended `test_context_window_ignores_non_scalar_json_values`.

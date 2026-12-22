@@ -187,6 +187,8 @@ def _base_url(config: Mapping[str, Any]) -> str:
 
 
 def _positive_int(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
     try:
         number = int(value)
     except (TypeError, ValueError):
@@ -753,8 +755,7 @@ async def context_window(config: Mapping[str, Any], model: str) -> int | None:
                         payload = await response.json()
                         for item in payload.get("data", []) if isinstance(payload, Mapping) else []:
                             if isinstance(item, Mapping) and item.get("id") == model:
-                                value = item.get("loaded_context_length") or item.get("max_context_length")
-                                return _positive_int(value) or None
+                                return _positive_int(item.get("loaded_context_length")) or _positive_int(item.get("max_context_length")) or None
         except (aiohttp.ClientError, asyncio.TimeoutError, TypeError, ValueError):
             return None
         return None
@@ -765,13 +766,14 @@ async def context_window(config: Mapping[str, Any], model: str) -> int | None:
                     if response.status < 400:
                         payload = await response.json()
                         info = payload.get("model_info") if isinstance(payload, Mapping) else {}
-                        for key, value in (info or {}).items():
-                            if key.endswith(".context_length"):
-                                parsed = _positive_int(value)
-                                if parsed:
-                                    return parsed
-                        if isinstance(info, Mapping) and info.get("context_length"):
-                            return _positive_int(info["context_length"]) or None
+                        if isinstance(info, Mapping):
+                            for key, value in info.items():
+                                if key.endswith(".context_length"):
+                                    parsed = _positive_int(value)
+                                    if parsed:
+                                        return parsed
+                            if info.get("context_length"):
+                                return _positive_int(info["context_length"]) or None
         except (aiohttp.ClientError, asyncio.TimeoutError, TypeError, ValueError):
             return None
         return None

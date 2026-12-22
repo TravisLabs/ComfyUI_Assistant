@@ -624,6 +624,18 @@ class ResolvedMaxTokensTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(providers.aiohttp, "ClientSession", return_value=FakeSession(lms_payload)):
             self.assertIsNone(await providers.context_window({"provider": "lmstudio", "base_url": "http://x/v1"}, "m"))
 
+        lms_fallback = {"data": [{"id": "m", "loaded_context_length": "bad", "max_context_length": 32768}]}
+        with patch.object(providers.aiohttp, "ClientSession", return_value=FakeSession(lms_fallback)):
+            self.assertEqual(await providers.context_window({"provider": "lmstudio", "base_url": "http://x/v1"}, "m"), 32768)
+
+        ollama_non_mapping = {"model_info": [4096]}
+        with patch.object(providers.aiohttp, "ClientSession", return_value=FakeSession(ollama_non_mapping)):
+            self.assertIsNone(await providers.context_window({"provider": "ollama", "base_url": "http://x/v1"}, "m"))
+
+        ollama_bool = {"model_info": {"llama.context_length": True}}
+        with patch.object(providers.aiohttp, "ClientSession", return_value=FakeSession(ollama_bool)):
+            self.assertIsNone(await providers.context_window({"provider": "ollama", "base_url": "http://x/v1"}, "m"))
+
     async def test_embed_failure_does_not_mark_model_used(self):
         config = {"provider": "lmstudio", "base_url": "http://embed-fail/v1", "limits": {"embedding_idle_unload_seconds": 0}}
         key = providers._connection_identity(providers.embedding_connection(config), "never-loaded")
