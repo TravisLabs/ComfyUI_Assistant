@@ -167,3 +167,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `web/chatbot.js`: Called `prepareContext()` before every follow-up iteration in `runAgent()` (guarded with `typeof prepareContext === "function"` and followed by a cancellation/`runId` check).
   - `tests/test_chatbot.cjs`: Added `"runAgent calls prepareContext before subsequent tool-loop turns"`.
+
+## 23. Handle `null` / non-integer `index` in OpenAI streaming `delta.tool_calls`
+
+- **Why:** `call.get("index", 0)` returned `None` when a chunk explicitly sent `"index": null`, causing `sorted(pending)` to raise `TypeError` when mixed with integer keys.
+- **What:**
+  - `providers.py`: Normalized `call.get("index")` to an `int`, falling back to `0` for `None`, `bool`, or unparseable values.
+  - `tests/test_provider_parsing.py`: Added `test_openai_tool_call_null_index_defaults_to_zero`.

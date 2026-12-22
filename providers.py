@@ -498,7 +498,14 @@ async def _openai_chat(
                     if delta.get("content"):
                         yield {"type": "text", "text": delta["content"]}
                     for call in delta.get("tool_calls") or []:
-                        index = call.get("index", 0)
+                        raw_index = call.get("index")
+                        if isinstance(raw_index, bool) or raw_index is None:
+                            index = 0
+                        else:
+                            try:
+                                index = int(raw_index)
+                            except (TypeError, ValueError):
+                                index = 0
                         slot = pending.setdefault(index, {"id": "", "name": "", "arguments": ""})
                         if call.get("id"):
                             slot["id"] = call["id"]

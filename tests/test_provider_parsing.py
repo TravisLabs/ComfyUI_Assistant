@@ -443,6 +443,38 @@ class StreamParsingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0]["type"], "error")
         self.assertIn("No model", events[0]["error"])
 
+    async def test_openai_tool_call_null_index_defaults_to_zero(self):
+        lines = [
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":null,"id":"c1","function":{"name":"ping","arguments":"{}"}}]}}]}\n',
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c2","function":{"name":"pong","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n',
+            b"data: [DONE]\n",
+        ]
+
+        class FakeResponse:
+            status = 200
+            content = None
+            def __init__(self):
+                async def _gen():
+                    for line in lines:
+                        yield line
+                self.content = _gen()
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+
+        class FakeSession:
+            def post(self, *args, **kwargs): return FakeResponse()
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+
+        with patch.object(providers.aiohttp, "ClientSession", return_value=FakeSession()):
+            events = [
+                event async for event in providers._openai_chat(
+                    self._config(self.base), [{"role": "user", "content": "hi"}], []
+                )
+            ]
+        calls = [event for event in events if event["type"] == "tool_call"]
+        self.assertEqual([call["name"] for call in calls], ["ping", "pong"])
+
 
 class ConversionHelpersTest(unittest.TestCase):
     def test_with_system_protocol_inserts_into_existing_system(self):
