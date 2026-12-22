@@ -169,3 +169,13 @@ class RouteValidationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r_kb.status, 502)
         mem_err.assert_called_once_with("provider down")
         exp_err.assert_called_once_with("provider down")
+
+    async def test_invalid_refresh_days_returns_400(self):
+        self.config.resolved.return_value = {"kb": {"refresh_days": 7}}
+        for value in (None, "abc"):
+            with patch.object(self.routes_module.kb, "start_background") as start:
+                r_rebuild = await self.handler("kb_rebuild")(Mock(json=AsyncMock(return_value={"refresh_days": value})))
+                r_sync = await self.handler("kb_sync_official")(Mock(json=AsyncMock(return_value={"refresh_days": value})))
+            self.assertEqual(r_rebuild.status, 400)
+            self.assertEqual(r_sync.status, 400)
+            start.assert_not_called()

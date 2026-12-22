@@ -318,7 +318,10 @@ async def kb_rebuild(request: web.Request) -> web.Response:
         payload = {}
     config = _effective_config(payload).get("kb", {})
     auto_official = bool(payload.get("auto_official", config.get("auto_official", True)))
-    refresh_days = int(payload.get("refresh_days", config.get("refresh_days", 7)))
+    try:
+        refresh_days = int(payload.get("refresh_days", config.get("refresh_days", 7)))
+    except (TypeError, ValueError):
+        return web.json_response({"error": "refresh_days must be an integer."}, status=400)
     kb.start_background(force=True, auto_official=auto_official, refresh_days=refresh_days,
                          force_official=True, force_embedding_rebuild=True)
     return web.json_response({"status": await asyncio.to_thread(kb.status)})
@@ -366,7 +369,10 @@ async def kb_sync_official(request: web.Request) -> web.Response:
     except json.JSONDecodeError:
         payload = {}
     config = _effective_config(payload).get("kb", {})
-    refresh_days = int(payload.get("refresh_days", config.get("refresh_days", 7)))
+    try:
+        refresh_days = int(payload.get("refresh_days", config.get("refresh_days", 7)))
+    except (TypeError, ValueError):
+        return web.json_response({"error": "refresh_days must be an integer."}, status=400)
     kb.start_background(auto_official=True, refresh_days=refresh_days, force_official=True)
     return web.json_response({"status": await asyncio.to_thread(kb.status)})
 

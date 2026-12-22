@@ -59,3 +59,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `web/chatbot.js`: Updated `populateThinkingLevelMenu()` to read `#ccb-provider`, `#ccb-base-url`, and `#ccb-model` from `state.dom.root` when present (falling back to `state.config`), and called it on `#ccb-base-url` changes.
   - `tests/test_chatbot.cjs`: Added `"populateThinkingLevelMenu uses live Settings DOM values before Save"`.
+
+## 8. Uncaught `ValueError`/`TypeError` on `refresh_days` in KB routes
+
+- **Why:** `kb_rebuild` and `kb_sync_official` passed `payload.get("refresh_days", ...)` directly to `int()`, so `null` or non-numeric strings raised an unhandled exception (HTTP 500) instead of returning HTTP 400.
+- **What:**
+  - `routes.py`: Caught `(TypeError, ValueError)` on `int(...)` in `kb_rebuild` and `kb_sync_official` and returned JSON 400.
+  - `tests/test_routes.py`: Added `test_invalid_refresh_days_returns_400`.
