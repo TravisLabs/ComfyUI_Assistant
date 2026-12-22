@@ -132,3 +132,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `web/chatbot.js`: Called `populateThinkingLevelMenu()` immediately after `setModelOptions()` in `refreshModels()`.
   - `tests/test_chatbot.cjs`: Added `"refreshModels updates thinking-level menu after setting model options"`.
+
+## 18. Uncaught `refresh_days` conversion error in `kb_start`
+
+- **Why:** `kb_start` called `int(config.get("refresh_days", 7))` without error handling, returning HTTP 500 if `kb.refresh_days` in saved config was `null` or non-numeric.
+- **What:**
+  - `routes.py`: Guarded `kb_start` against `bool`, `float`, `TypeError`, and `ValueError`, falling back to the default `7` days so startup indexing is not blocked by malformed saved config.
+  - `tests/test_routes.py`: Extended `test_kb_starts_lazily_only_when_enabled`.

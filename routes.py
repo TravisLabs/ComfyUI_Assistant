@@ -301,9 +301,14 @@ async def kb_start(_request: web.Request) -> web.Response:
     config = CONFIG_STORE.resolved().get("kb", {})
     if not config.get("enabled", True):
         return web.json_response({"started": False, "reason": "disabled"})
+    raw_refresh = config.get("refresh_days", 7)
+    try:
+        refresh_days = 7 if isinstance(raw_refresh, (bool, float)) else int(raw_refresh)
+    except (TypeError, ValueError):
+        refresh_days = 7
     kb.start_background(
         auto_official=bool(config.get("auto_official", True)),
-        refresh_days=int(config.get("refresh_days", 7)),
+        refresh_days=refresh_days,
     )
     return web.json_response({"started": True})
 

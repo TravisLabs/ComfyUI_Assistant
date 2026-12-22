@@ -95,6 +95,12 @@ class RouteValidationTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(json.loads(response.text)["started"])
         start.assert_called_once_with(auto_official=False, refresh_days=3)
 
+        self.config.resolved.return_value = {"kb": {"enabled": True, "auto_official": True, "refresh_days": "bad"}}
+        with patch.object(self.routes_module.kb, "start_background") as start:
+            response = await self.handler("kb_start")(request)
+        self.assertTrue(json.loads(response.text)["started"])
+        start.assert_called_once_with(auto_official=True, refresh_days=7)
+
     async def test_experience_record_scrubs_and_stores(self):
         self.config.resolved.return_value = {}
         with patch.object(self.routes_module.experience, "add_experience",
