@@ -1165,6 +1165,17 @@ test("lookup tool wrappers apply advertised defaults when limit is omitted, null
   assert.equal((await c.searchInstalledNodes("")).count, 25);
   assert.equal((await c.searchInstalledNodes("", 0)).count, 25);
   assert.equal((await c.searchInstalledNodes("", 4)).count, 4);
+
+  sent.length = 0;
+  await c.searchDocs("flux", 0.5);
+  await c.searchDocs("flux", Infinity);
+  await c.getNodeDocs("KSampler", 0.9);
+  await c.searchMemory("vae", Infinity);
+  await c.recallExperience("img2img", 0.2);
+  await c.recallExperience("img2img", Infinity);
+  assert.deepEqual(sent.map((entry) => entry.body.limit), [6, 6, 8, 8, 5, 5]);
+  assert.equal((await c.searchInstalledNodes("", 0.5)).count, 25);
+  assert.equal((await c.searchInstalledNodes("", Infinity)).count, 25);
 });
 
 test("extractInlineActions ignores null and non-object JSON entries", () => {

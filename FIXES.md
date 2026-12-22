@@ -108,3 +108,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `kb.py`: Added `_run_async(coro)` which runs `asyncio.run(coro)` directly when no loop is running, or on a daemon helper thread (propagating exceptions) when a loop is already running; updated all 6 call sites to use `_run_async()`.
   - `tests/test_kb_embeddings.py`: Added `test_run_async_works_inside_running_event_loop`.
+
+## 15. Fractional and `Infinity` limits bypassing defaults in JS tool wrappers
+
+- **Why:** Checking `Number(limit) > 0 ? Math.floor(Number(limit)) : <default>` allowed `0 < limit < 1` (e.g. `0.5`) to floor to `0` (forwarded as unlimited to `routes.py`, or returning 1 result in `searchInstalledNodes`) and allowed `Infinity` to serialize to `null` (defaulting to `0` in `experience_relevant`).
+- **What:**
+  - `web/chatbot.js`: Floored first and checked `Number.isFinite(parsedLimit) && parsedLimit > 0` in `searchInstalledNodes`, `searchDocs`, `getNodeDocs`, `searchMemory`, and `recallExperience`.
+  - `tests/test_chatbot.cjs`: Extended `"lookup tool wrappers apply advertised defaults when limit is omitted, null, or 0"` with `0.5`, `0.9`, `0.2`, and `Infinity`.

@@ -1199,7 +1199,8 @@ function nodeDetails(id) {
 }
 
 async function searchInstalledNodes(query, limit = 25) {
-  const cap = Number(limit) > 0 ? Math.floor(Number(limit)) : 25;
+  const parsedCap = Math.floor(Number(limit));
+  const cap = Number.isFinite(parsedCap) && parsedCap > 0 ? parsedCap : 25;
   const defs = await getNodeDefs();
   if (state.nodeSearchCache?.defs !== defs) {
     const entries = Object.entries(defs).map(([type, def]) => ({
@@ -2106,7 +2107,8 @@ async function webSearch(query, count) {
 }
 
 async function searchDocs(query, limit = 6, source) {
-  const resolvedLimit = Number(limit) > 0 ? Math.floor(Number(limit)) : 6;
+  const parsedLimit = Math.floor(Number(limit));
+  const resolvedLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 6;
   const response = await assistantFetchApi("/chatbot/docs/search", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -2118,7 +2120,8 @@ async function searchDocs(query, limit = 6, source) {
 }
 
 async function getNodeDocs(type, limit = 8) {
-  const resolvedLimit = Number(limit) > 0 ? Math.floor(Number(limit)) : 8;
+  const parsedLimit = Math.floor(Number(limit));
+  const resolvedLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 8;
   const verified = state.verifiedNodeTypes ??= new Set();
   const response = await assistantFetchApi("/chatbot/docs/node", {
     method: "POST",
@@ -4415,7 +4418,8 @@ async function rememberLesson(text, tags, pinned) {
 }
 
 async function searchMemory(query, limit = 8) {
-  const resolvedLimit = Number(limit) > 0 ? Math.floor(Number(limit)) : 8;
+  const parsedLimit = Math.floor(Number(limit));
+  const resolvedLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 8;
   const response = await assistantFetchApi("/chatbot/memory/search", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -4576,7 +4580,8 @@ async function refreshRelevantExperiences(task) {
 }
 
 async function recallExperience(query, limit = 5) {
-  const resolvedLimit = Number(limit) > 0 ? Math.floor(Number(limit)) : 5;
+  const parsedLimit = Math.floor(Number(limit));
+  const resolvedLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 5;
   const response = await assistantFetchApi("/chatbot/experience/relevant", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
