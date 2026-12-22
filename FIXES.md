@@ -38,3 +38,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `routes.py`: Caught exceptions from `resolve_embedding_model()` in `kb_embedding_confirm` (returning JSON 502), and moved model resolution inside the existing `try/except` blocks of `memory_reindex` and `experience_reindex` so `set_embed_error()` is called and JSON 502 is returned.
   - `tests/test_routes.py`: Added `test_resolve_embedding_model_errors_return_502`.
+
+## 5. Unlocked file I/O and log rotation race in `debug.py`
+
+- **Why:** `_write_file()` and `clear()`'s file deletions executed outside `_lock`, so concurrent `log()` / `clear()` calls could race during rotation (`os.path.exists` / `os.path.getsize` / `os.remove` / `os.replace`) and silently drop lines or leave inconsistent files.
+- **What:**
+  - `debug.py`: Moved `_write_file()` in `log()` and log/backup removal in `clear()` inside `_lock`.
+  - `tests/test_debug_console.py`: Added `test_concurrent_log_and_rotate_do_not_drop_or_corrupt`.

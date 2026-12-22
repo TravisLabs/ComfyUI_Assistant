@@ -114,9 +114,10 @@ def log(category: str, event: str, level: str = "info", **data: Any) -> None:
         "event": scrub_text(event),
         "data": scrub(data),
     }
+    line = json.dumps(record, ensure_ascii=True)
     with _lock:
         _buffer().append(record)
-    _write_file(json.dumps(record, ensure_ascii=True))
+        _write_file(line)
 
 
 def debug_log(*args: Any, **kwargs: Any) -> None:
@@ -129,14 +130,14 @@ def debug_log(*args: Any, **kwargs: Any) -> None:
 def clear() -> None:
     with _lock:
         _buffer().clear()
-    try:
-        if os.path.exists(LOG_PATH):
-            os.remove(LOG_PATH)
-        backup = LOG_PATH + ".1"
-        if os.path.exists(backup):
-            os.remove(backup)
-    except OSError:
-        pass
+        try:
+            if os.path.exists(LOG_PATH):
+                os.remove(LOG_PATH)
+            backup = LOG_PATH + ".1"
+            if os.path.exists(backup):
+                os.remove(backup)
+        except OSError:
+            pass
 
 
 def snapshot() -> dict[str, Any]:
