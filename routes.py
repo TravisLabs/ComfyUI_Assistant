@@ -280,6 +280,8 @@ async def web_search(request: web.Request) -> web.Response:
     raw_count = payload.get("count")
     count = None
     if raw_count is not None:
+        if isinstance(raw_count, (bool, float)):
+            return web.json_response({"error": "count must be an integer."}, status=400)
         try:
             count = int(raw_count)
         except (TypeError, ValueError):
@@ -330,8 +332,11 @@ async def kb_rebuild(request: web.Request) -> web.Response:
         payload = {}
     config = _effective_config(payload).get("kb", {})
     auto_official = bool(payload.get("auto_official", config.get("auto_official", True)))
+    raw_refresh = payload.get("refresh_days", config.get("refresh_days", 7))
+    if isinstance(raw_refresh, (bool, float)):
+        return web.json_response({"error": "refresh_days must be an integer."}, status=400)
     try:
-        refresh_days = int(payload.get("refresh_days", config.get("refresh_days", 7)))
+        refresh_days = int(raw_refresh)
     except (TypeError, ValueError):
         return web.json_response({"error": "refresh_days must be an integer."}, status=400)
     kb.start_background(force=True, auto_official=auto_official, refresh_days=refresh_days,
@@ -381,8 +386,11 @@ async def kb_sync_official(request: web.Request) -> web.Response:
     except json.JSONDecodeError:
         payload = {}
     config = _effective_config(payload).get("kb", {})
+    raw_refresh = payload.get("refresh_days", config.get("refresh_days", 7))
+    if isinstance(raw_refresh, (bool, float)):
+        return web.json_response({"error": "refresh_days must be an integer."}, status=400)
     try:
-        refresh_days = int(payload.get("refresh_days", config.get("refresh_days", 7)))
+        refresh_days = int(raw_refresh)
     except (TypeError, ValueError):
         return web.json_response({"error": "refresh_days must be an integer."}, status=400)
     kb.start_background(auto_official=True, refresh_days=refresh_days, force_official=True)

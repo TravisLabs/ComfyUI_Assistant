@@ -139,3 +139,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `routes.py`: Guarded `kb_start` against `bool`, `float`, `TypeError`, and `ValueError`, falling back to the default `7` days so startup indexing is not blocked by malformed saved config.
   - `tests/test_routes.py`: Extended `test_kb_starts_lazily_only_when_enabled`.
+
+## 19. Reject `bool` and `float` for `count` and `refresh_days`
+
+- **Why:** Python's `int()` accepts `bool` (`True`/`False` → `1`/`0`) and silently truncates `float` (`3.9` → `3`), allowing non-integer inputs past validation on `web_search`, `kb_rebuild`, and `kb_sync_official`. (`count: null` stays treated as omitted for compatibility with tool callers that send `null` for optional fields.)
+- **What:**
+  - `routes.py`: Rejected `isinstance(..., (bool, float))` with HTTP 400 in `web_search`, `kb_rebuild`, and `kb_sync_official`.
+  - `tests/test_routes.py`: Extended `test_invalid_refresh_days_returns_400` and `test_websearch_invalid_count_returns_400`.

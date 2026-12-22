@@ -178,7 +178,7 @@ class RouteValidationTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_refresh_days_returns_400(self):
         self.config.resolved.return_value = {"kb": {"refresh_days": 7}}
-        for value in (None, "abc"):
+        for value in (None, "abc", True, False, 3.5):
             with patch.object(self.routes_module.kb, "start_background") as start:
                 r_rebuild = await self.handler("kb_rebuild")(Mock(json=AsyncMock(return_value={"refresh_days": value})))
                 r_sync = await self.handler("kb_sync_official")(Mock(json=AsyncMock(return_value={"refresh_days": value})))
@@ -187,7 +187,8 @@ class RouteValidationTest(unittest.IsolatedAsyncioTestCase):
             start.assert_not_called()
 
     async def test_websearch_invalid_count_returns_400(self):
-        with patch.object(self.routes_module.websearch, "search", new=AsyncMock()) as search:
-            response = await self.handler("web_search")(Mock(json=AsyncMock(return_value={"query": "q", "count": "abc"})))
-        self.assertEqual(response.status, 400)
-        search.assert_not_called()
+        for value in ("abc", True, False, 3.9):
+            with patch.object(self.routes_module.websearch, "search", new=AsyncMock()) as search:
+                response = await self.handler("web_search")(Mock(json=AsyncMock(return_value={"query": "q", "count": value})))
+            self.assertEqual(response.status, 400)
+            search.assert_not_called()
