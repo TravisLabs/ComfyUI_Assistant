@@ -66,3 +66,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `routes.py`: Caught `(TypeError, ValueError)` on `int(...)` in `kb_rebuild` and `kb_sync_official` and returned JSON 400.
   - `tests/test_routes.py`: Added `test_invalid_refresh_days_returns_400`.
+
+## 9. Invalid web search `count` returning HTTP 502 instead of 400
+
+- **Why:** `web_search` passed `payload.get("count")` straight to `websearch.search()`, where `int(count ...)` raised `ValueError` and was caught by `except Exception` as HTTP 502 (Bad Gateway).
+- **What:**
+  - `routes.py`: Validated non-`None` `count` as an integer before calling `websearch.search()`, returning JSON 400 on `(TypeError, ValueError)`.
+  - `tests/test_routes.py`: Added `test_websearch_invalid_count_returns_400`.

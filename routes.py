@@ -277,8 +277,15 @@ async def web_search(request: web.Request) -> web.Response:
     query = str(payload.get("query") or "").strip()
     if not query:
         return web.json_response({"error": "Missing search query."}, status=400)
+    raw_count = payload.get("count")
+    count = None
+    if raw_count is not None:
+        try:
+            count = int(raw_count)
+        except (TypeError, ValueError):
+            return web.json_response({"error": "count must be an integer."}, status=400)
     try:
-        results = await websearch.search(_effective_config(payload), query, payload.get("count"))
+        results = await websearch.search(_effective_config(payload), query, count)
         return web.json_response({"results": results})
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=502)

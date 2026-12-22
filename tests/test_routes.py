@@ -179,3 +179,9 @@ class RouteValidationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r_rebuild.status, 400)
             self.assertEqual(r_sync.status, 400)
             start.assert_not_called()
+
+    async def test_websearch_invalid_count_returns_400(self):
+        with patch.object(self.routes_module.websearch, "search", new=AsyncMock()) as search:
+            response = await self.handler("web_search")(Mock(json=AsyncMock(return_value={"query": "q", "count": "abc"})))
+        self.assertEqual(response.status, 400)
+        search.assert_not_called()
