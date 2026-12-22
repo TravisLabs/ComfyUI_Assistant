@@ -4098,7 +4098,7 @@ async function saveHistory(keyOverride) {
   if (state.historyWrites.get(key) === write) state.historyWrites.delete(key);
 }
 
-function historyMessageSnapshot(message) {
+function historyMessageSnapshot(message, options) {
   const copy = { role: message.role, content: message.content };
   if (message.tool_calls) copy.tool_calls = message.tool_calls;
   if (message.tool_call_id) copy.tool_call_id = message.tool_call_id;
@@ -4106,8 +4106,10 @@ function historyMessageSnapshot(message) {
   if (message.images?.length || message.image_count) copy.image_count = message.images?.length || message.image_count;
   if (message.synthetic) copy.synthetic = true;
   if (message.steer) copy.steer = true;
-  if (Array.isArray(message.compaction_archive)) {
-    copy.compaction_archive = message.compaction_archive.map(historyMessageSnapshot);
+  if (options?.includeArchive !== false && Array.isArray(message.compaction_archive)) {
+    copy.compaction_archive = message.compaction_archive.map((item) =>
+      historyMessageSnapshot(item, { includeArchive: false })
+    );
     if (Number.isInteger(message.compaction_tail_count) && message.compaction_tail_count >= 0) {
       copy.compaction_tail_count = message.compaction_tail_count;
     }
@@ -4260,7 +4262,7 @@ async function compactContext({ manual = false } = {}) {
   const owner = state.sessionKey;
   const historyRevision = state.historyRevision || 0;
   const originalReference = state.messages;
-  const archive = originalReference.map(historyMessageSnapshot);
+  const archive = originalReference.map((item) => historyMessageSnapshot(item, { includeArchive: false }));
   const originalJson = JSON.stringify(archive);
   const keepLast = Math.max(4, Number(state.config?.context?.keep_last) || 12);
   if (originalReference.length <= keepLast + 2) return false;
@@ -4281,7 +4283,7 @@ async function compactContext({ manual = false } = {}) {
     state.sessionKey !== owner ||
     (state.historyRevision || 0) !== historyRevision ||
     state.messages !== originalReference ||
-    JSON.stringify(state.messages.map(historyMessageSnapshot)) !== originalJson ||
+    JSON.stringify(state.messages.map((item) => historyMessageSnapshot(item, { includeArchive: false }))) !== originalJson ||
     (manual && resolveWorkflowKey() !== owner) ||
     (manual && (state.busy || state.requestActive || state.workflowTestRunning))
   ) return false;

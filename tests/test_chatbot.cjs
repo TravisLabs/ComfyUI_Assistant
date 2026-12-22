@@ -1260,3 +1260,33 @@ test("refreshModels updates thinking-level menu after setting model options", as
     ["populateThinkingLevelMenu"],
   ]);
 });
+
+test("repeated compaction does not nest compaction_archive recursively", async () => {
+  const state = {
+    sessionKey: "wf1",
+    historyRevision: 0,
+    config: { context: { keep_last: 4 } },
+    messages: [
+      {
+        role: "system",
+        content: "Summary 1",
+        compaction_archive: [{ role: "user", content: "old 0", compaction_archive: [{ role: "user", content: "ancient" }] }],
+        compaction_tail_count: 1,
+      },
+      ...Array.from({ length: 6 }, (_, i) => ({ role: i % 2 === 0 ? "user" : "assistant", content: `msg ${i}` })),
+    ],
+  };
+  const c = load(["compactContext", "limitSetting", "historyMessageSnapshot"], {
+    state,
+    resolveWorkflowKey: () => "wf1",
+    requestSummary: async () => "Summary 2",
+    appendNotice() {},
+    updateContextStatus() {},
+    updateCompactionButton() {},
+    saveHistory: async () => {},
+  });
+  assert.equal(await c.compactContext({ manual: true }), true);
+  assert.equal(state.messages[0].compaction_archive[0].compaction_archive, undefined);
+  const snap = c.historyMessageSnapshot(state.messages[0]);
+  assert.equal(snap.compaction_archive[0].compaction_archive, undefined);
+});

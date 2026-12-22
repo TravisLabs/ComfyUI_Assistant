@@ -153,3 +153,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `FIXES.md`: Clarified `config.flags.limits` under item 0.
   - `tests/test_debug_console.py`: Parsed every line across `debug.log.1` and `debug.log` as valid JSON in `test_concurrent_log_and_rotate_do_not_drop_or_corrupt`.
+
+## 21. Prevent recursive `compaction_archive` nesting
+
+- **Why:** `historyMessageSnapshot()` copied `compaction_archive` recursively and `compactContext()` snapshotted all of `state.messages`, including any prior summary's `compaction_archive`. Repeated compactions nested archives inside archives, bloating `chatbot_history.json` and memory exponentially.
+- **What:**
+  - `web/chatbot.js`: Updated `historyMessageSnapshot(message, options)` (preserving `Array.prototype.map` compatibility when `options` is a numeric index) to omit nested archives when `options?.includeArchive === false`. Both recursive archive snapshots and `compactContext()` now keep only a single archive level.
+  - `tests/test_chatbot.cjs`: Added `"repeated compaction does not nest compaction_archive recursively"`.
