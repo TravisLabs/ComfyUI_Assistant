@@ -523,6 +523,22 @@ class ConversionHelpersTest(unittest.TestCase):
         self.assertEqual(converted[1]["role"], "user")
         self.assertEqual(converted[1]["content"][0]["type"], "tool_result")
 
+    def test_anthropic_messages_handles_non_string_tool_arguments(self):
+        messages = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "t1", "function": {"name": "a", "arguments": {"query": "dict"}}},
+                    {"id": "t2", "function": {"name": "b", "arguments": None}},
+                    {"id": "t3", "function": {"name": "c", "arguments": "[1, 2]"}},
+                ],
+            }
+        ]
+        _system, converted = providers._anthropic_messages(messages)
+        inputs = [block["input"] for block in converted[0]["content"]]
+        self.assertEqual(inputs, [{"query": "dict"}, {}, {}])
+
     def test_anthropic_content_converts_image_url(self):
         content = [
             {"type": "text", "text": "what is this"},

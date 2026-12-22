@@ -400,9 +400,16 @@ def _anthropic_messages(messages: list[Mapping[str, Any]]) -> tuple[str, list[di
                 blocks.append({"type": "text", "text": str(message["content"])})
             for call in message.get("tool_calls") or []:
                 function = call.get("function", {})
-                try:
-                    arguments = json.loads(function.get("arguments") or "{}")
-                except json.JSONDecodeError:
+                raw_arguments = function.get("arguments")
+                if isinstance(raw_arguments, Mapping):
+                    arguments = dict(raw_arguments)
+                elif isinstance(raw_arguments, str):
+                    try:
+                        parsed = json.loads(raw_arguments or "{}")
+                        arguments = parsed if isinstance(parsed, dict) else {}
+                    except json.JSONDecodeError:
+                        arguments = {}
+                else:
                     arguments = {}
                 blocks.append(
                     {

@@ -174,3 +174,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `providers.py`: Normalized `call.get("index")` to an `int`, falling back to `0` for `None`, `bool`, or unparseable values.
   - `tests/test_provider_parsing.py`: Added `test_openai_tool_call_null_index_defaults_to_zero`.
+
+## 24. Handle non-string `function.arguments` in `_anthropic_messages`
+
+- **Why:** `json.loads(function.get("arguments") or "{}")` only caught `json.JSONDecodeError`, so an already-parsed `dict` or non-string value raised an uncaught `TypeError`.
+- **What:**
+  - `providers.py`: Accepted `Mapping` values directly, parsed JSON strings (requiring a `dict`), and fell back to `{}` for other types or invalid JSON.
+  - `tests/test_provider_parsing.py`: Added `test_anthropic_messages_handles_non_string_tool_arguments`.
