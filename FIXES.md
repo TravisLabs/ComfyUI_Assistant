@@ -17,3 +17,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `web/chatbot.js`: Added `if (!item || typeof item !== "object") continue;` before accessing `item.tool` / `item.action` / `item.name`.
   - `tests/test_chatbot.cjs`: Added `"extractInlineActions ignores null and non-object JSON entries"`.
+
+## 2. Overlapping chat cards overwriting `state.pendingCard`
+
+- **Why:** If a workflow run finished and called `askRunApproval()` while a confirmation card (`remove_node` / `apply_workflow_edits`) was already open, `appendChatCard()` overwrote `state.pendingCard`. Pressing `Escape`, cancelling, or steering only resolved the newest card and left the earlier promise unresolved.
+- **What:**
+  - `web/chatbot.js`: Tracked open card closers in `state.pendingCards` while keeping `state.pendingCard` pointing at the top card for backwards compatibility (`Escape` pops the top card; `cancelWorkflowTests`, `cancelAgent`, and `injectInstruction` close all open cards). Added a `closed` guard so each card resolves once.
+  - `tests/test_chatbot.cjs`: Added `"overlapping chat cards remain dismissible via a stack without leaving promises hanging"`.

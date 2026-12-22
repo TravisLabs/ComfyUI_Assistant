@@ -1175,3 +1175,33 @@ test("extractInlineActions ignores null and non-object JSON entries", () => {
   ].join("\n");
   assert.deepEqual(JSON.parse(JSON.stringify(c.extractInlineActions(text))), [{ name: "search_docs", arguments: { query: "ok" } }]);
 });
+
+test("overlapping chat cards remain dismissible via a stack without leaving promises hanging", async () => {
+  const mkNode = () => ({ children: [], listeners: {}, disabled: false,
+    appendChild(child) { this.children.push(child); },
+    addEventListener(type, fn) { this.listeners[type] = fn; } });
+  const state = { pendingCard: null, pendingCards: [], dom: { messages: mkNode() } };
+  const c = load(["appendChatCard", "cancelAgent"], {
+    state,
+    el: (_tag, attrs = {}) => ({ ...mkNode(), ...attrs }),
+    scrollMessages() {},
+  });
+  const first = c.appendChatCard("confirm", [{ label: "Cancel", value: false }, { label: "OK", value: true }]);
+  const second = c.appendChatCard("approval", [{ label: "No", value: false }, { label: "Yes", value: true }]);
+  assert.equal(state.pendingCards.length, 2);
+  state.pendingCard(false);
+  assert.equal(await second, false);
+  assert.equal(state.pendingCards.length, 1);
+  assert.equal(typeof state.pendingCard, "function");
+  state.pendingCard(false);
+  assert.equal(await first, false);
+  assert.equal(state.pendingCard, null);
+
+  state.busy = true;
+  const third = c.appendChatCard("c1", [{ label: "Cancel", value: false }]);
+  const fourth = c.appendChatCard("c2", [{ label: "Cancel", value: false }]);
+  c.cancelAgent();
+  assert.deepEqual([await third, await fourth], [false, false]);
+  assert.equal(state.pendingCards.length, 0);
+  assert.equal(state.pendingCard, null);
+});

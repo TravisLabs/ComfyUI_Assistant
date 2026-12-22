@@ -419,6 +419,7 @@ const state = {
   abortController: null,
   cancelled: false,
   pendingCard: null,
+  pendingCards: [],
   kbTimer: null,
   availableModels: [],
   attachments: [],
@@ -2332,14 +2333,22 @@ function cancelWorkflowTests() {
     state.buildTargetResolver = null;
     resolve("");
   }
-  if (state.pendingCard) state.pendingCard(false);
+  const pending = [...(state.pendingCards || [])].reverse();
+  if (pending.length) {
+    for (const close of pending) close(false);
+  } else if (state.pendingCard) {
+    state.pendingCard(false);
+  }
   appendNotice("Stopping the workflow tests\u2026");
 }
 
 function cancelAgent() {
   if (!state.busy) return;
   state.cancelled = true;
-  if (state.pendingCard) {
+  const pending = [...(state.pendingCards || [])].reverse();
+  if (pending.length) {
+    for (const close of pending) close(false);
+  } else if (state.pendingCard) {
     state.pendingCard(false);
   }
   if (state.abortController) {
@@ -2362,7 +2371,12 @@ function injectInstruction(rawText) {
   }
   const text = String(rawText || "").trim();
   if (!text) return;
-  if (state.pendingCard) state.pendingCard(false);
+  const pending = [...(state.pendingCards || [])].reverse();
+  if (pending.length) {
+    for (const close of pending) close(false);
+  } else if (state.pendingCard) {
+    state.pendingCard(false);
+  }
   state.dom.input.value = "";
   state.dom.input.style.height = "auto";
   state.pendingInjections.push({ role: "user", content: text, steer: true });
@@ -2892,11 +2906,18 @@ function appendChatCard(text, buttons) {
   const actions = el("div", { class: "ccb-card-actions" });
   const buttonEls = [];
   return new Promise((resolve) => {
+    const stack = (state.pendingCards ??= []);
+    let closed = false;
     const close = (value) => {
+      if (closed) return;
+      closed = true;
       for (const button of buttonEls) button.disabled = true;
-      if (state.pendingCard === close) state.pendingCard = null;
+      const index = stack.indexOf(close);
+      if (index !== -1) stack.splice(index, 1);
+      if (state.pendingCard === close) state.pendingCard = stack[stack.length - 1] || null;
       resolve(value);
     };
+    stack.push(close);
     state.pendingCard = close;
     for (const spec of buttons) {
       const button = el("button", { class: `ccb-btn ${spec.class || ""}`.trim(), text: spec.label });
