@@ -104,6 +104,7 @@ def recent(lines: int = 0, level: str | None = None, entries: Any = None) -> dic
             continue
         collected.append({"t": timestamp, "m": _scrub(message)})
 
-    if count > 0 and len(collected) > count:
+    total = len(collected)
+    if count > 0 and total > count:
         collected = collected[-count:]
-    return {"lines": collected, "total": len(collected), "available": True}
+    return {"lines": collected, "total": total, "available": True}

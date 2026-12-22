@@ -45,3 +45,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `debug.py`: Moved `_write_file()` in `log()` and log/backup removal in `clear()` inside `_lock`.
   - `tests/test_debug_console.py`: Added `test_concurrent_log_and_rotate_do_not_drop_or_corrupt`.
+
+## 6. `console.recent()` reporting truncated count as `total`
+
+- **Why:** `collected` was sliced to the last `count` entries before `len(collected)` was computed, so callers could never tell how many matching lines existed or whether the response was truncated.
+- **What:**
+  - `console.py`: Captured `total = len(collected)` before slicing `collected[-count:]`.
+  - `tests/test_debug_console.py`: Added `test_recent_reports_total_before_truncation`.

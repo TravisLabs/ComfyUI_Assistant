@@ -4,6 +4,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+import console
 import debug
 
 
@@ -34,6 +35,14 @@ class DebugLockingTest(unittest.TestCase):
                 debug.clear()
                 self.assertFalse(os.path.exists(log_path))
                 self.assertFalse(os.path.exists(log_path + ".1"))
+
+
+class ConsoleRecentTest(unittest.TestCase):
+    def test_recent_reports_total_before_truncation(self):
+        entries = [{"t": str(i), "m": f"line {i}"} for i in range(5)]
+        result = console.recent(lines=2, entries=entries)
+        self.assertEqual(result["total"], 5)
+        self.assertEqual([line["m"] for line in result["lines"]], ["line 3", "line 4"])
 
 
 if __name__ == "__main__":
