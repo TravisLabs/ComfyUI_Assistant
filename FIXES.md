@@ -195,3 +195,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `web/chatbot.js`: Computed `archiveIndex = state.messages.indexOf(archive)`, preserved `state.messages.slice(0, archiveIndex)`, and sliced after `archiveIndex + 1 + retainedTail`.
   - `tests/test_chatbot.cjs`: Added `"restorePreviousChat slices relative to archive index when archive is not at index 0"`.
+
+## 27. Evict `_idle_configs` entries after idle unload
+
+- **Why:** After `_timer_unload()` completed, it discarded `key` from `_used_embedding_models` but left `_idle_configs[key]` (holding a copied `config` dict, including `api_key`) in memory indefinitely.
+- **What:**
+  - `providers.py`: Popped `_idle_configs[key]` inside `_activity_condition` when `generation` still matches and the model has no active leases.
+  - `tests/test_provider_parsing.py`: Added `test_idle_unload_evicts_idle_config`.

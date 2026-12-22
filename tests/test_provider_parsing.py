@@ -131,6 +131,24 @@ class StreamParsingTest(unittest.IsolatedAsyncioTestCase):
             providers._idle_configs.pop(key, None)
             providers._idle_generations.pop(key, None)
 
+    def test_idle_unload_evicts_idle_config(self):
+        key = "lmstudio|http://evict-endpoint/v1|evict-model"
+        providers._idle_generations[key] = 97232
+        providers._used_embedding_models.add(key)
+        providers._idle_configs[key] = (
+            {"provider": "lmstudio", "base_url": "http://evict-endpoint/v1", "api_key": "secret"},
+            "evict-model",
+        )
+        try:
+            with patch.object(providers, "unload_embedding_model", new=AsyncMock(return_value={"unloaded": ["evict-model"]})):
+                providers._timer_unload(key, 97232)
+            self.assertNotIn(key, providers._used_embedding_models)
+            self.assertNotIn(key, providers._idle_configs)
+        finally:
+            providers._used_embedding_models.discard(key)
+            providers._idle_configs.pop(key, None)
+            providers._idle_generations.pop(key, None)
+
     async def test_cancelled_activity_acquire_releases_late_thread_lease(self):
         key = "lmstudio|http://cancel-test/v1|model"
         config = {"provider": "lmstudio", "base_url": "http://cancel-test/v1", "limits": {"embedding_idle_unload_seconds": 0}}

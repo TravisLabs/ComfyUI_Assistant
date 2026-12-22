@@ -108,6 +108,8 @@ def _timer_unload(key: str, generation: int) -> None:
             _debug_log("provider", "embedding.unload_idle", model=model, unloaded=result.get("unloaded", []))
         with _activity_condition:
             _used_embedding_models.discard(key)
+            if generation == _idle_generations.get(key) and not _active_models.get(key, 0):
+                _idle_configs.pop(key, None)
     except Exception:
         pass
     finally:
