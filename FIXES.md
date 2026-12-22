@@ -94,3 +94,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `debug.py`, `console.py`: Checked the configured `maxlen` on each access and rebuilt the `deque` with existing entries preserved whenever the limit changes (`0` → `None` unbounded).
   - `tests/test_debug_console.py`: Added `test_ring_buffers_resize_on_limit_change`.
+
+## 13. `experience.list_experiences(enabled_only=True)` missing `ORDER BY`
+
+- **Why:** `_SELECT_ENABLED` lacked `ORDER BY id DESC`, so `list_experiences(enabled_only=True)` returned rows in arbitrary SQLite scan order instead of matching `list_experiences(enabled_only=False)`.
+- **What:**
+  - `experience.py`: Appended `ORDER BY id DESC` to `_SELECT_ENABLED`.
+  - `tests/test_experience.py`: Added `test_list_experiences_enabled_only_is_ordered_newest_first`.
