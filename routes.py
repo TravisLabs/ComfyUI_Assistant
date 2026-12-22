@@ -277,8 +277,17 @@ async def web_search(request: web.Request) -> web.Response:
     query = str(payload.get("query") or "").strip()
     if not query:
         return web.json_response({"error": "Missing search query."}, status=400)
+    raw_count = payload.get("count")
+    count = None
+    if raw_count is not None:
+        if isinstance(raw_count, (bool, float)):
+            return web.json_response({"error": "count must be an integer."}, status=400)
+        try:
+            count = int(raw_count)
+        except (TypeError, ValueError):
+            return web.json_response({"error": "count must be an integer."}, status=400)
     try:
-        results = await websearch.search(_effective_config(payload), query, payload.get("count"))
+        results = await websearch.search(_effective_config(payload), query, count)
         return web.json_response({"results": results})
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=502)
@@ -294,9 +303,14 @@ async def kb_start(_request: web.Request) -> web.Response:
     config = CONFIG_STORE.resolved().get("kb", {})
     if not config.get("enabled", True):
         return web.json_response({"started": False, "reason": "disabled"})
+    raw_refresh = config.get("refresh_days", 7)
+    try:
+        refresh_days = 7 if isinstance(raw_refresh, (bool, float)) else int(raw_refresh)
+    except (TypeError, ValueError):
+        refresh_days = 7
     kb.start_background(
         auto_official=bool(config.get("auto_official", True)),
-        refresh_days=int(config.get("refresh_days", 7)),
+        refresh_days=refresh_days,
     )
     return web.json_response({"started": True})
 
@@ -318,7 +332,13 @@ async def kb_rebuild(request: web.Request) -> web.Response:
         payload = {}
     config = _effective_config(payload).get("kb", {})
     auto_official = bool(payload.get("auto_official", config.get("auto_official", True)))
-    refresh_days = int(payload.get("refresh_days", config.get("refresh_days", 7)))
+    raw_refresh = payload.get("refresh_days", config.get("refresh_days", 7))
+    if isinstance(raw_refresh, (bool, float)):
+        return web.json_response({"error": "refresh_days must be an integer."}, status=400)
+    try:
+        refresh_days = int(raw_refresh)
+    except (TypeError, ValueError):
+        return web.json_response({"error": "refresh_days must be an integer."}, status=400)
     kb.start_background(force=True, auto_official=auto_official, refresh_days=refresh_days,
                          force_official=True, force_embedding_rebuild=True)
     return web.json_response({"status": await asyncio.to_thread(kb.status)})
@@ -337,7 +357,10 @@ async def kb_embedding_confirm(request: web.Request) -> web.Response:
     if config is None or not expected_previous or not expected_current or action not in {"reuse", "rebuild"}:
         return web.json_response({"error": "Embedding compatibility details are missing or stale."}, status=409)
     connection = providers.embedding_connection(config)
-    model = await providers.resolve_embedding_model(connection, configured_model)
+    try:
+        model = await providers.resolve_embedding_model(connection, configured_model)
+    except Exception as exc:
+        return web.json_response({"error": f"Failed to resolve embedding model: {exc}"}, status=502)
     if not model:
         return web.json_response({"error": "The configured embedding model is unavailable."}, status=409)
     identity = providers.embedding_identity(connection, model)
@@ -363,7 +386,13 @@ async def kb_sync_official(request: web.Request) -> web.Response:
     except json.JSONDecodeError:
         payload = {}
     config = _effective_config(payload).get("kb", {})
-    refresh_days = int(payload.get("refresh_days", config.get("refresh_days", 7)))
+    raw_refresh = payload.get("refresh_days", config.get("refresh_days", 7))
+    if isinstance(raw_refresh, (bool, float)):
+        return web.json_response({"error": "refresh_days must be an integer."}, status=400)
+    try:
+        refresh_days = int(raw_refresh)
+    except (TypeError, ValueError):
+        return web.json_response({"error": "refresh_days must be an integer."}, status=400)
     kb.start_background(auto_official=True, refresh_days=refresh_days, force_official=True)
     return web.json_response({"status": await asyncio.to_thread(kb.status)})
 
@@ -381,7 +410,7 @@ async def docs_search(request: web.Request) -> web.Response:
     if source not in (None, "pack", "official", "node", "example", "registry", "model"):
         source = None
     try:
-        results = await asyncio.to_thread(kb.search, query, _limit_value(payload, "limit", 0), source)
+        results = await asyncio.to_thread(kb.search, query, _limit_value(payload, "limit", 6), source)
         return web.json_response({"results": results})
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
@@ -397,7 +426,7 @@ async def docs_node(request: web.Request) -> web.Response:
     if not node_type:
         return web.json_response({"error": "Missing node type."}, status=400)
     try:
-        result = await asyncio.to_thread(kb.node_docs, node_type, _limit_value(payload, "limit", 0))
+        result = await asyncio.to_thread(kb.node_docs, node_type, _limit_value(payload, "limit", 8))
         return web.json_response(result)
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
@@ -465,7 +494,7 @@ async def memory_search(request: web.Request) -> web.Response:
         return web.json_response({"error": "Invalid JSON body."}, status=400)
     query = str(payload.get("query") or "")
     vector = await _lesson_vector(_effective_config(payload), query)
-    lessons = await asyncio.to_thread(memory.search, query, _limit_value(payload, "limit", 0), vector)
+    lessons = await asyncio.to_thread(memory.search, query, _limit_value(payload, "limit", 8), vector)
     return web.json_response({"lessons": lessons})
 
 
@@ -487,14 +516,14 @@ async def memory_reindex(_request: web.Request) -> web.Response:
     if _memory_embed_settings(config) is None:
         return web.json_response({"indexed": 0, "reason": "disabled", "embedding": await asyncio.to_thread(memory.vector_stats)})
     connection = providers.embedding_connection(config)
-    model = await providers.resolve_embedding_model(connection, str((config.get("memory", {}).get("embed") or {}).get("model") or ""))
-    if not model:
-        return web.json_response({"indexed": 0, "reason": "no embedding model", "embedding": await asyncio.to_thread(memory.vector_stats)})
-    identity = providers.embedding_identity(connection, model)
-    await asyncio.to_thread(memory.ensure_embed_model, model, identity)
-    pending = await asyncio.to_thread(memory.pending_lessons)
     indexed = 0
     try:
+        model = await providers.resolve_embedding_model(connection, str((config.get("memory", {}).get("embed") or {}).get("model") or ""))
+        if not model:
+            return web.json_response({"indexed": 0, "reason": "no embedding model", "embedding": await asyncio.to_thread(memory.vector_stats)})
+        identity = providers.embedding_identity(connection, model)
+        await asyncio.to_thread(memory.ensure_embed_model, model, identity)
+        pending = await asyncio.to_thread(memory.pending_lessons)
         for lesson_id, text in pending:
             vectors = await providers.embed(connection, [text], model)
             if vectors and vectors[0]:
@@ -637,16 +666,16 @@ async def experience_reindex(_request: web.Request) -> web.Response:
         )
     embed = config.get("memory", {}).get("embed", {}) or {}
     connection = providers.embedding_connection(config)
-    model = await providers.resolve_embedding_model(connection, str(embed.get("model") or ""))
-    if not model:
-        return web.json_response(
-            {"indexed": 0, "reason": "no embedding model", "embedding": await asyncio.to_thread(experience.vector_stats)}
-        )
-    identity = providers.embedding_identity(connection, model)
-    await asyncio.to_thread(experience.ensure_embed_model, model, identity)
-    pending = await asyncio.to_thread(experience.pending_experiences)
     indexed = 0
     try:
+        model = await providers.resolve_embedding_model(connection, str(embed.get("model") or ""))
+        if not model:
+            return web.json_response(
+                {"indexed": 0, "reason": "no embedding model", "embedding": await asyncio.to_thread(experience.vector_stats)}
+            )
+        identity = providers.embedding_identity(connection, model)
+        await asyncio.to_thread(experience.ensure_embed_model, model, identity)
+        pending = await asyncio.to_thread(experience.pending_experiences)
         for experience_id, text in pending:
             if not text.strip():
                 continue

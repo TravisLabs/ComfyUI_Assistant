@@ -25,9 +25,12 @@ _events: deque[dict[str, Any]] | None = None
 
 def _buffer() -> deque[dict[str, Any]]:
     global _events
+    size = _limit("debug_max_events", 100000)
+    maxlen = None if size <= 0 else size
     if _events is None:
-        size = _limit("debug_max_events", 100000)
-        _events = deque() if size <= 0 else deque(maxlen=size)
+        _events = deque(maxlen=maxlen)
+    elif _events.maxlen != maxlen:
+        _events = deque(_events, maxlen=maxlen)
     return _events
 
 
@@ -114,9 +117,10 @@ def log(category: str, event: str, level: str = "info", **data: Any) -> None:
         "event": scrub_text(event),
         "data": scrub(data),
     }
+    line = json.dumps(record, ensure_ascii=True)
     with _lock:
         _buffer().append(record)
-    _write_file(json.dumps(record, ensure_ascii=True))
+        _write_file(line)
 
 
 def debug_log(*args: Any, **kwargs: Any) -> None:
@@ -129,14 +133,14 @@ def debug_log(*args: Any, **kwargs: Any) -> None:
 def clear() -> None:
     with _lock:
         _buffer().clear()
-    try:
-        if os.path.exists(LOG_PATH):
-            os.remove(LOG_PATH)
-        backup = LOG_PATH + ".1"
-        if os.path.exists(backup):
-            os.remove(backup)
-    except OSError:
-        pass
+        try:
+            if os.path.exists(LOG_PATH):
+                os.remove(LOG_PATH)
+            backup = LOG_PATH + ".1"
+            if os.path.exists(backup):
+                os.remove(backup)
+        except OSError:
+            pass
 
 
 def snapshot() -> dict[str, Any]:
@@ -211,6 +215,7 @@ def _config_summary() -> dict[str, Any]:
             "console": config.get("console", {}),
             "unload": config.get("unload", {}),
             "experience": config.get("experience", {}),
+            "limits": config.get("limits", {}),
         },
     }
 

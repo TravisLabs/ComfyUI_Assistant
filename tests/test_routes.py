@@ -95,6 +95,12 @@ class RouteValidationTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(json.loads(response.text)["started"])
         start.assert_called_once_with(auto_official=False, refresh_days=3)
 
+        self.config.resolved.return_value = {"kb": {"enabled": True, "auto_official": True, "refresh_days": "bad"}}
+        with patch.object(self.routes_module.kb, "start_background") as start:
+            response = await self.handler("kb_start")(request)
+        self.assertTrue(json.loads(response.text)["started"])
+        start.assert_called_once_with(auto_official=True, refresh_days=7)
+
     async def test_experience_record_scrubs_and_stores(self):
         self.config.resolved.return_value = {}
         with patch.object(self.routes_module.experience, "add_experience",
@@ -117,3 +123,72 @@ class RouteValidationTest(unittest.IsolatedAsyncioTestCase):
             response = await self.handler("memory_update")(request)
         self.assertEqual(response.status, 200)
         self.assertTrue(json.loads(response.text)["result"]["merged"])
+
+    async def test_search_routes_apply_default_limits_and_preserve_explicit_zero(self):
+        self.config.resolved.return_value = {}
+        with patch.object(self.routes_module.kb, "search", return_value=[]) as kb_search:
+            await self.handler("docs_search")(Mock(json=AsyncMock(return_value={"query": "flux"})))
+            await self.handler("docs_search")(Mock(json=AsyncMock(return_value={"query": "flux", "limit": None})))
+            await self.handler("docs_search")(Mock(json=AsyncMock(return_value={"query": "flux", "limit": 0})))
+        self.assertEqual([call.args[1] for call in kb_search.call_args_list], [6, 6, 0])
+
+        with patch.object(self.routes_module.kb, "node_docs", return_value={}) as node_docs:
+            await self.handler("docs_node")(Mock(json=AsyncMock(return_value={"type": "KSampler"})))
+            await self.handler("docs_node")(Mock(json=AsyncMock(return_value={"type": "KSampler", "limit": None})))
+            await self.handler("docs_node")(Mock(json=AsyncMock(return_value={"type": "KSampler", "limit": 0})))
+        self.assertEqual([call.args[1] for call in node_docs.call_args_list], [8, 8, 0])
+
+        with patch.object(self.routes_module, "_lesson_vector", new=AsyncMock(return_value=None)), \
+                patch.object(self.routes_module.memory, "search", return_value=[]) as mem_search:
+            await self.handler("memory_search")(Mock(json=AsyncMock(return_value={"query": "vae"})))
+            await self.handler("memory_search")(Mock(json=AsyncMock(return_value={"query": "vae", "limit": None})))
+            await self.handler("memory_search")(Mock(json=AsyncMock(return_value={"query": "vae", "limit": 0})))
+        self.assertEqual([call.args[1] for call in mem_search.call_args_list], [8, 8, 0])
+
+        with patch.object(self.routes_module, "_lesson_vector", new=AsyncMock(return_value=None)), \
+                patch.object(self.routes_module.memory, "relevant", return_value=[]) as mem_rel:
+            await self.handler("memory_relevant")(Mock(json=AsyncMock(return_value={"query": "vae"})))
+        self.assertEqual(mem_rel.call_args.args[1], 0)
+
+        with patch.object(self.routes_module, "_experience_vector", new=AsyncMock(return_value=None)), \
+                patch.object(self.routes_module.experience, "relevant", return_value=[]) as exp_rel:
+            await self.handler("experience_relevant")(Mock(json=AsyncMock(return_value={"task": "img2img"})))
+        self.assertEqual(exp_rel.call_args.args[1], 0)
+
+    async def test_resolve_embedding_model_errors_return_502(self):
+        self.config.resolved.return_value = {"memory": {"enabled": True, "embed": {"enabled": True, "model": ""}}}
+        with patch.object(self.routes_module.providers, "embedding_connection", return_value={}), \
+                patch.object(self.routes_module.providers, "resolve_embedding_model",
+                             new=AsyncMock(side_effect=RuntimeError("provider down"))), \
+                patch.object(self.routes_module.memory, "set_embed_error") as mem_err, \
+                patch.object(self.routes_module.memory, "vector_stats", return_value={}), \
+                patch.object(self.routes_module.experience, "set_embed_error") as exp_err, \
+                patch.object(self.routes_module.experience, "vector_stats", return_value={}), \
+                patch.object(self.routes_module.kb, "_embed_settings", return_value=({}, "")):
+            r_mem = await self.handler("memory_reindex")(Mock())
+            r_exp = await self.handler("experience_reindex")(Mock())
+            r_kb = await self.handler("kb_embedding_confirm")(Mock(json=AsyncMock(return_value={
+                "action": "reuse", "previous_identity": "a", "current_identity": "b",
+            })))
+        self.assertEqual(r_mem.status, 502)
+        self.assertEqual(r_exp.status, 502)
+        self.assertEqual(r_kb.status, 502)
+        mem_err.assert_called_once_with("provider down")
+        exp_err.assert_called_once_with("provider down")
+
+    async def test_invalid_refresh_days_returns_400(self):
+        self.config.resolved.return_value = {"kb": {"refresh_days": 7}}
+        for value in (None, "abc", True, False, 3.5):
+            with patch.object(self.routes_module.kb, "start_background") as start:
+                r_rebuild = await self.handler("kb_rebuild")(Mock(json=AsyncMock(return_value={"refresh_days": value})))
+                r_sync = await self.handler("kb_sync_official")(Mock(json=AsyncMock(return_value={"refresh_days": value})))
+            self.assertEqual(r_rebuild.status, 400)
+            self.assertEqual(r_sync.status, 400)
+            start.assert_not_called()
+
+    async def test_websearch_invalid_count_returns_400(self):
+        for value in ("abc", True, False, 3.9):
+            with patch.object(self.routes_module.websearch, "search", new=AsyncMock()) as search:
+                response = await self.handler("web_search")(Mock(json=AsyncMock(return_value={"query": "q", "count": value})))
+            self.assertEqual(response.status, 400)
+            search.assert_not_called()

@@ -131,6 +131,24 @@ class StreamParsingTest(unittest.IsolatedAsyncioTestCase):
             providers._idle_configs.pop(key, None)
             providers._idle_generations.pop(key, None)
 
+    def test_idle_unload_evicts_idle_config(self):
+        key = "lmstudio|http://evict-endpoint/v1|evict-model"
+        providers._idle_generations[key] = 97232
+        providers._used_embedding_models.add(key)
+        providers._idle_configs[key] = (
+            {"provider": "lmstudio", "base_url": "http://evict-endpoint/v1", "api_key": "secret"},
+            "evict-model",
+        )
+        try:
+            with patch.object(providers, "unload_embedding_model", new=AsyncMock(return_value={"unloaded": ["evict-model"]})):
+                providers._timer_unload(key, 97232)
+            self.assertNotIn(key, providers._used_embedding_models)
+            self.assertNotIn(key, providers._idle_configs)
+        finally:
+            providers._used_embedding_models.discard(key)
+            providers._idle_configs.pop(key, None)
+            providers._idle_generations.pop(key, None)
+
     async def test_cancelled_activity_acquire_releases_late_thread_lease(self):
         key = "lmstudio|http://cancel-test/v1|model"
         config = {"provider": "lmstudio", "base_url": "http://cancel-test/v1", "limits": {"embedding_idle_unload_seconds": 0}}
@@ -443,6 +461,38 @@ class StreamParsingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0]["type"], "error")
         self.assertIn("No model", events[0]["error"])
 
+    async def test_openai_tool_call_null_index_defaults_to_zero(self):
+        lines = [
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":null,"id":"c1","function":{"name":"ping","arguments":"{}"}}]}}]}\n',
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c2","function":{"name":"pong","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n',
+            b"data: [DONE]\n",
+        ]
+
+        class FakeResponse:
+            status = 200
+            content = None
+            def __init__(self):
+                async def _gen():
+                    for line in lines:
+                        yield line
+                self.content = _gen()
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+
+        class FakeSession:
+            def post(self, *args, **kwargs): return FakeResponse()
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+
+        with patch.object(providers.aiohttp, "ClientSession", return_value=FakeSession()):
+            events = [
+                event async for event in providers._openai_chat(
+                    self._config(self.base), [{"role": "user", "content": "hi"}], []
+                )
+            ]
+        calls = [event for event in events if event["type"] == "tool_call"]
+        self.assertEqual([call["name"] for call in calls], ["ping", "pong"])
+
 
 class ConversionHelpersTest(unittest.TestCase):
     def test_with_system_protocol_inserts_into_existing_system(self):
@@ -490,6 +540,22 @@ class ConversionHelpersTest(unittest.TestCase):
         self.assertEqual(converted[0]["content"][1]["input"], {"query": "x"})
         self.assertEqual(converted[1]["role"], "user")
         self.assertEqual(converted[1]["content"][0]["type"], "tool_result")
+
+    def test_anthropic_messages_handles_non_string_tool_arguments(self):
+        messages = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "t1", "function": {"name": "a", "arguments": {"query": "dict"}}},
+                    {"id": "t2", "function": {"name": "b", "arguments": None}},
+                    {"id": "t3", "function": {"name": "c", "arguments": "[1, 2]"}},
+                ],
+            }
+        ]
+        _system, converted = providers._anthropic_messages(messages)
+        inputs = [block["input"] for block in converted[0]["content"]]
+        self.assertEqual(inputs, [{"query": "dict"}, {}, {}])
 
     def test_anthropic_content_converts_image_url(self):
         content = [
@@ -600,6 +666,51 @@ class ResolvedMaxTokensTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await providers.resolved_max_tokens(config), 10000)
             self.assertEqual(await providers.resolved_max_tokens(config), 10000)
         probe.assert_awaited_once()
+
+    async def test_context_window_ignores_non_scalar_json_values(self):
+        class FakeResponse:
+            status = 200
+            def __init__(self, payload): self._payload = payload
+            async def json(self): return self._payload
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+
+        class FakeSession:
+            def __init__(self, payload): self._payload = payload
+            def get(self, *args, **kwargs): return FakeResponse(self._payload)
+            def post(self, *args, **kwargs): return FakeResponse(self._payload)
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+
+        ollama_payload = {"model_info": {"llama.context_length": None, "context_length": [4096]}}
+        with patch.object(providers.aiohttp, "ClientSession", return_value=FakeSession(ollama_payload)):
+            self.assertIsNone(await providers.context_window({"provider": "ollama", "base_url": "http://x/v1"}, "m"))
+
+        lms_payload = {"data": [{"id": "m", "loaded_context_length": {"bad": 1}}]}
+        with patch.object(providers.aiohttp, "ClientSession", return_value=FakeSession(lms_payload)):
+            self.assertIsNone(await providers.context_window({"provider": "lmstudio", "base_url": "http://x/v1"}, "m"))
+
+        lms_fallback = {"data": [{"id": "m", "loaded_context_length": "bad", "max_context_length": 32768}]}
+        with patch.object(providers.aiohttp, "ClientSession", return_value=FakeSession(lms_fallback)):
+            self.assertEqual(await providers.context_window({"provider": "lmstudio", "base_url": "http://x/v1"}, "m"), 32768)
+
+        ollama_non_mapping = {"model_info": [4096]}
+        with patch.object(providers.aiohttp, "ClientSession", return_value=FakeSession(ollama_non_mapping)):
+            self.assertIsNone(await providers.context_window({"provider": "ollama", "base_url": "http://x/v1"}, "m"))
+
+        ollama_bool = {"model_info": {"llama.context_length": True}}
+        with patch.object(providers.aiohttp, "ClientSession", return_value=FakeSession(ollama_bool)):
+            self.assertIsNone(await providers.context_window({"provider": "ollama", "base_url": "http://x/v1"}, "m"))
+
+    async def test_embed_failure_does_not_mark_model_used(self):
+        config = {"provider": "lmstudio", "base_url": "http://embed-fail/v1", "limits": {"embedding_idle_unload_seconds": 0}}
+        key = providers._connection_identity(providers.embedding_connection(config), "never-loaded")
+        providers._used_embedding_models.discard(key)
+        with patch.object(providers, "_embed_impl", new=AsyncMock(side_effect=ValueError("too small"))):
+            with self.assertRaises(ValueError):
+                await providers.embed(config, ["hello"], "never-loaded")
+        self.assertNotIn(key, providers._used_embedding_models)
+        self.assertNotIn(key, providers._active_models)
 
 
 if __name__ == "__main__":

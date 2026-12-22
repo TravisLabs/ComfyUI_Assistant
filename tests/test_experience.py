@@ -142,6 +142,14 @@ class ExperienceStoreTest(unittest.TestCase):
         self.assertTrue(by_type["Stable"]["schema_changed"])
         self.assertFalse(by_type["Gone"]["installed"])
 
+    def test_list_experiences_enabled_only_is_ordered_newest_first(self):
+        first = experience.add_experience({"kind": "success", "task": "first"})["id"]
+        second = experience.add_experience({"kind": "success", "task": "second"})["id"]
+        third = experience.add_experience({"kind": "success", "task": "third"})["id"]
+        experience.set_enabled(second, False)
+        items = experience.list_experiences(enabled_only=True)
+        self.assertEqual([item["id"] for item in items], [third, first])
+
 
 if __name__ == "__main__":
     unittest.main()

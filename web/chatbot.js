@@ -419,6 +419,7 @@ const state = {
   abortController: null,
   cancelled: false,
   pendingCard: null,
+  pendingCards: [],
   kbTimer: null,
   availableModels: [],
   attachments: [],
@@ -905,7 +906,10 @@ function wireUi() {
     populateThinkingLevelMenu();
     refreshModels();
   });
-  root.querySelector("#ccb-base-url").addEventListener("change", () => refreshModels());
+  root.querySelector("#ccb-base-url").addEventListener("change", () => {
+    populateThinkingLevelMenu();
+    refreshModels();
+  });
   root.querySelector("#ccb-embedding-provider").addEventListener("change", () => { applyEmbeddingDefaultUrl(); refreshEmbedModels("", "#ccb-embedding-model"); });
   root.querySelector("#ccb-embedding-base-url").addEventListener("change", () => refreshEmbedModels("", "#ccb-embedding-model"));
   root.querySelector("#ccb-embedding-refresh").addEventListener("click", () => refreshEmbedModels("", "#ccb-embedding-model"));
@@ -1194,7 +1198,9 @@ function nodeDetails(id) {
   };
 }
 
-async function searchInstalledNodes(query, limit = 0) {
+async function searchInstalledNodes(query, limit = 25) {
+  const parsedCap = Math.floor(Number(limit));
+  const cap = Number.isFinite(parsedCap) && parsedCap > 0 ? parsedCap : 25;
   const defs = await getNodeDefs();
   if (state.nodeSearchCache?.defs !== defs) {
     const entries = Object.entries(defs).map(([type, def]) => ({
@@ -1213,7 +1219,7 @@ async function searchInstalledNodes(query, limit = 0) {
   for (const entry of state.nodeSearchCache.entries) {
     if (!needle || entry.text.includes(needle)) {
       results.push({ ...entry.result });
-      if (limit > 0 && results.length >= limit) break;
+      if (results.length >= cap) break;
     }
   }
   return { count: results.length, results };
@@ -2100,23 +2106,27 @@ async function webSearch(query, count) {
   return { results: payload.results };
 }
 
-async function searchDocs(query, limit, source) {
+async function searchDocs(query, limit = 6, source) {
+  const parsedLimit = Math.floor(Number(limit));
+  const resolvedLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 6;
   const response = await assistantFetchApi("/chatbot/docs/search", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query, limit, source }),
+    body: JSON.stringify({ query, limit: resolvedLimit, source }),
   });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
   return { results: payload.results };
 }
 
-async function getNodeDocs(type, limit) {
+async function getNodeDocs(type, limit = 8) {
+  const parsedLimit = Math.floor(Number(limit));
+  const resolvedLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 8;
   const verified = state.verifiedNodeTypes ??= new Set();
   const response = await assistantFetchApi("/chatbot/docs/node", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type, limit }),
+    body: JSON.stringify({ type, limit: resolvedLimit }),
   });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
@@ -2329,14 +2339,22 @@ function cancelWorkflowTests() {
     state.buildTargetResolver = null;
     resolve("");
   }
-  if (state.pendingCard) state.pendingCard(false);
+  const pending = [...(state.pendingCards || [])].reverse();
+  if (pending.length) {
+    for (const close of pending) close(false);
+  } else if (state.pendingCard) {
+    state.pendingCard(false);
+  }
   appendNotice("Stopping the workflow tests\u2026");
 }
 
 function cancelAgent() {
   if (!state.busy) return;
   state.cancelled = true;
-  if (state.pendingCard) {
+  const pending = [...(state.pendingCards || [])].reverse();
+  if (pending.length) {
+    for (const close of pending) close(false);
+  } else if (state.pendingCard) {
     state.pendingCard(false);
   }
   if (state.abortController) {
@@ -2359,7 +2377,12 @@ function injectInstruction(rawText) {
   }
   const text = String(rawText || "").trim();
   if (!text) return;
-  if (state.pendingCard) state.pendingCard(false);
+  const pending = [...(state.pendingCards || [])].reverse();
+  if (pending.length) {
+    for (const close of pending) close(false);
+  } else if (state.pendingCard) {
+    state.pendingCard(false);
+  }
   state.dom.input.value = "";
   state.dom.input.style.height = "auto";
   state.pendingInjections.push({ role: "user", content: text, steer: true });
@@ -2383,9 +2406,15 @@ async function runAgent() {
   state.runArranged = false;
   setBusy(true);
   try {
+    let firstTurn = true;
     while (true) {
       if (state.cancelled || state.runId !== runId) return;
       flushInjections();
+      if (!firstTurn && typeof prepareContext === "function") {
+        await prepareContext();
+        if (state.cancelled || state.runId !== runId) return;
+      }
+      firstTurn = false;
       const { text, toolCalls, reasoning } = await streamAssistantReply();
       if (state.cancelled || state.runId !== runId) return;
       if (!toolCalls.length) {
@@ -2538,7 +2567,33 @@ async function runTool(name, args) {
 }
 
 function recordToolResult(name, result, toolCallId) {
-  const content = safeStringify(result, name === "get_node_docs" ? 0 : limitSetting("tool_result_chars", 0));
+  const cap = typeof limitSetting === "function" ? limitSetting("tool_result_chars", 0) : 0;
+  let content;
+  if (name === "get_node_docs" && cap > 0 && result && typeof result === "object" && !Array.isArray(result)) {
+    const full = safeStringify(result, 0);
+    if (full.length <= cap) {
+      content = full;
+    } else {
+      const trimmed = { ...result };
+      const results = Array.isArray(result.results) ? [...result.results] : null;
+      const examples = Array.isArray(result.examples) ? [...result.examples] : null;
+      let dropped = false;
+      while (results && results.length && safeStringify({ ...trimmed, results, ...(examples ? { examples } : {}) }, 0).length > cap) {
+        results.pop();
+        dropped = true;
+      }
+      while (examples && examples.length && safeStringify({ ...trimmed, ...(results ? { results } : {}), examples }, 0).length > cap) {
+        examples.pop();
+        dropped = true;
+      }
+      if (results) trimmed.results = results;
+      if (examples) trimmed.examples = examples;
+      if (dropped) trimmed.truncated = true;
+      content = safeStringify(trimmed, 0);
+    }
+  } else {
+    content = safeStringify(result, cap);
+  }
   if (toolCallId) {
     state.messages.push({ role: "tool", tool_call_id: toolCallId, content });
   } else {
@@ -2692,6 +2747,7 @@ function extractInlineActions(text) {
       continue;
     }
     for (const item of Array.isArray(parsed) ? parsed : [parsed]) {
+      if (!item || typeof item !== "object") continue;
       const name = item.tool || item.action || item.name;
       if (name) actions.push({ name, arguments: item.arguments || item.args || item.params || {} });
     }
@@ -2888,11 +2944,18 @@ function appendChatCard(text, buttons) {
   const actions = el("div", { class: "ccb-card-actions" });
   const buttonEls = [];
   return new Promise((resolve) => {
+    const stack = (state.pendingCards ??= []);
+    let closed = false;
     const close = (value) => {
+      if (closed) return;
+      closed = true;
       for (const button of buttonEls) button.disabled = true;
-      if (state.pendingCard === close) state.pendingCard = null;
+      const index = stack.indexOf(close);
+      if (index !== -1) stack.splice(index, 1);
+      if (state.pendingCard === close) state.pendingCard = stack[stack.length - 1] || null;
       resolve(value);
     };
+    stack.push(close);
     state.pendingCard = close;
     for (const spec of buttons) {
       const button = el("button", { class: `ccb-btn ${spec.class || ""}`.trim(), text: spec.label });
@@ -3161,9 +3224,12 @@ function supportedThinkingLevels(provider, baseUrl, model) {
 function populateThinkingLevelMenu() {
   const select = state.dom.root?.querySelector("#ccb-thinking-level");
   if (!select) return;
-  const provider = state.config?.provider || "";
-  const baseUrl = state.config?.base_url || "";
-  const model = state.config?.model || "";
+  const providerEl = state.dom.root?.querySelector("#ccb-provider");
+  const baseUrlEl = state.dom.root?.querySelector("#ccb-base-url");
+  const modelEl = state.dom.root?.querySelector("#ccb-model");
+  const provider = providerEl ? providerEl.value : state.config?.provider || "";
+  const baseUrl = baseUrlEl ? baseUrlEl.value : state.config?.base_url || "";
+  const model = modelEl ? modelEl.value : state.config?.model || "";
   const levels = supportedThinkingLevels(provider, baseUrl, model);
   const selected = state.config?.thinking?.level || "auto";
   select.innerHTML = "";
@@ -3302,6 +3368,7 @@ async function refreshModels(isTest = false) {
     if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
     state.availableModels = payload.models || [];
     setModelOptions(state.availableModels, current);
+    populateThinkingLevelMenu();
     setStatus(`Connected. ${state.availableModels.length} model(s) available.`);
     detectVision();
     detectContextWindow();
@@ -4063,7 +4130,7 @@ async function saveHistory(keyOverride) {
   if (state.historyWrites.get(key) === write) state.historyWrites.delete(key);
 }
 
-function historyMessageSnapshot(message) {
+function historyMessageSnapshot(message, options) {
   const copy = { role: message.role, content: message.content };
   if (message.tool_calls) copy.tool_calls = message.tool_calls;
   if (message.tool_call_id) copy.tool_call_id = message.tool_call_id;
@@ -4071,8 +4138,10 @@ function historyMessageSnapshot(message) {
   if (message.images?.length || message.image_count) copy.image_count = message.images?.length || message.image_count;
   if (message.synthetic) copy.synthetic = true;
   if (message.steer) copy.steer = true;
-  if (Array.isArray(message.compaction_archive)) {
-    copy.compaction_archive = message.compaction_archive.map(historyMessageSnapshot);
+  if (options?.includeArchive !== false && Array.isArray(message.compaction_archive)) {
+    copy.compaction_archive = message.compaction_archive.map((item) =>
+      historyMessageSnapshot(item, { includeArchive: false })
+    );
     if (Number.isInteger(message.compaction_tail_count) && message.compaction_tail_count >= 0) {
       copy.compaction_tail_count = message.compaction_tail_count;
     }
@@ -4210,9 +4279,10 @@ async function restorePreviousChat() {
   if (!owner || owner !== state.sessionKey) return false;
   const archive = compactArchiveMessage();
   if (!archive) return false;
+  const archiveIndex = state.messages.indexOf(archive);
   const retainedTail = Math.max(0, Number(archive.compaction_tail_count) || 0);
-  const messagesAfterRetainedTail = state.messages.slice(1 + retainedTail);
-  state.messages = [...archive.compaction_archive, ...messagesAfterRetainedTail];
+  const messagesAfterRetainedTail = state.messages.slice(archiveIndex + 1 + retainedTail);
+  state.messages = [...state.messages.slice(0, archiveIndex), ...archive.compaction_archive, ...messagesAfterRetainedTail];
   renderHistory();
   updateContextStatus();
   updateCompactionButton();
@@ -4225,7 +4295,7 @@ async function compactContext({ manual = false } = {}) {
   const owner = state.sessionKey;
   const historyRevision = state.historyRevision || 0;
   const originalReference = state.messages;
-  const archive = originalReference.map(historyMessageSnapshot);
+  const archive = originalReference.map((item) => historyMessageSnapshot(item, { includeArchive: false }));
   const originalJson = JSON.stringify(archive);
   const keepLast = Math.max(4, Number(state.config?.context?.keep_last) || 12);
   if (originalReference.length <= keepLast + 2) return false;
@@ -4246,7 +4316,7 @@ async function compactContext({ manual = false } = {}) {
     state.sessionKey !== owner ||
     (state.historyRevision || 0) !== historyRevision ||
     state.messages !== originalReference ||
-    JSON.stringify(state.messages.map(historyMessageSnapshot)) !== originalJson ||
+    JSON.stringify(state.messages.map((item) => historyMessageSnapshot(item, { includeArchive: false }))) !== originalJson ||
     (manual && resolveWorkflowKey() !== owner) ||
     (manual && (state.busy || state.requestActive || state.workflowTestRunning))
   ) return false;
@@ -4383,11 +4453,13 @@ async function rememberLesson(text, tags, pinned) {
   return { ok: true, remembered: text };
 }
 
-async function searchMemory(query, limit) {
+async function searchMemory(query, limit = 8) {
+  const parsedLimit = Math.floor(Number(limit));
+  const resolvedLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 8;
   const response = await assistantFetchApi("/chatbot/memory/search", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query, limit }),
+    body: JSON.stringify({ query, limit: resolvedLimit }),
   });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
@@ -4543,11 +4615,13 @@ async function refreshRelevantExperiences(task) {
   }
 }
 
-async function recallExperience(query, limit) {
+async function recallExperience(query, limit = 5) {
+  const parsedLimit = Math.floor(Number(limit));
+  const resolvedLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 5;
   const response = await assistantFetchApi("/chatbot/experience/relevant", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ task: query, limit: limit ?? 0 }),
+    body: JSON.stringify({ task: query, limit: resolvedLimit }),
   });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);

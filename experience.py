@@ -204,7 +204,7 @@ _COLUMNS = (
     "execution_status, failure_kind, error, verdict, verdict_note, source, created_at, updated_at, enabled"
 )
 _SELECT_ALL = "SELECT " + _COLUMNS + " FROM experiences"
-_SELECT_ENABLED = _SELECT_ALL + " WHERE enabled = 1"
+_SELECT_ENABLED = _SELECT_ALL + " WHERE enabled = 1 ORDER BY id DESC"
 _SELECT_BY_ID = _SELECT_ALL + " WHERE id = ?"
 _SELECT_ORDERED = _SELECT_ALL + " ORDER BY id DESC"
 _FTS_SQL = (

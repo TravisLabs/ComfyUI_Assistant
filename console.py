@@ -20,9 +20,12 @@ _registered = False
 
 def _entries() -> deque[dict[str, Any]]:
     global _buffer
+    size = _limit("console_buffer", 100000)
+    maxlen = None if size <= 0 else size
     if _buffer is None:
-        size = _limit("console_buffer", 100000)
-        _buffer = deque() if size <= 0 else deque(maxlen=size)
+        _buffer = deque(maxlen=maxlen)
+    elif _buffer.maxlen != maxlen:
+        _buffer = deque(_buffer, maxlen=maxlen)
     return _buffer
 
 
@@ -104,6 +107,7 @@ def recent(lines: int = 0, level: str | None = None, entries: Any = None) -> dic
             continue
         collected.append({"t": timestamp, "m": _scrub(message)})
 
-    if count > 0 and len(collected) > count:
+    total = len(collected)
+    if count > 0 and total > count:
         collected = collected[-count:]
-    return {"lines": collected, "total": len(collected), "available": True}
+    return {"lines": collected, "total": total, "available": True}

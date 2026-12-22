@@ -108,6 +108,8 @@ def _timer_unload(key: str, generation: int) -> None:
             _debug_log("provider", "embedding.unload_idle", model=model, unloaded=result.get("unloaded", []))
         with _activity_condition:
             _used_embedding_models.discard(key)
+            if generation == _idle_generations.get(key) and not _active_models.get(key, 0):
+                _idle_configs.pop(key, None)
     except Exception:
         pass
     finally:
@@ -187,6 +189,8 @@ def _base_url(config: Mapping[str, Any]) -> str:
 
 
 def _positive_int(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
     try:
         number = int(value)
     except (TypeError, ValueError):
@@ -398,9 +402,16 @@ def _anthropic_messages(messages: list[Mapping[str, Any]]) -> tuple[str, list[di
                 blocks.append({"type": "text", "text": str(message["content"])})
             for call in message.get("tool_calls") or []:
                 function = call.get("function", {})
-                try:
-                    arguments = json.loads(function.get("arguments") or "{}")
-                except json.JSONDecodeError:
+                raw_arguments = function.get("arguments")
+                if isinstance(raw_arguments, Mapping):
+                    arguments = dict(raw_arguments)
+                elif isinstance(raw_arguments, str):
+                    try:
+                        parsed = json.loads(raw_arguments or "{}")
+                        arguments = parsed if isinstance(parsed, dict) else {}
+                    except json.JSONDecodeError:
+                        arguments = {}
+                else:
                     arguments = {}
                 blocks.append(
                     {
@@ -496,7 +507,14 @@ async def _openai_chat(
                     if delta.get("content"):
                         yield {"type": "text", "text": delta["content"]}
                     for call in delta.get("tool_calls") or []:
-                        index = call.get("index", 0)
+                        raw_index = call.get("index")
+                        if isinstance(raw_index, bool) or raw_index is None:
+                            index = 0
+                        else:
+                            try:
+                                index = int(raw_index)
+                            except (TypeError, ValueError):
+                                index = 0
                         slot = pending.setdefault(index, {"id": "", "name": "", "arguments": ""})
                         if call.get("id"):
                             slot["id"] = call["id"]
@@ -753,9 +771,8 @@ async def context_window(config: Mapping[str, Any], model: str) -> int | None:
                         payload = await response.json()
                         for item in payload.get("data", []) if isinstance(payload, Mapping) else []:
                             if isinstance(item, Mapping) and item.get("id") == model:
-                                value = item.get("loaded_context_length") or item.get("max_context_length")
-                                return int(value) if value else None
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+                                return _positive_int(item.get("loaded_context_length")) or _positive_int(item.get("max_context_length")) or None
+        except (aiohttp.ClientError, asyncio.TimeoutError, TypeError, ValueError):
             return None
         return None
     if provider == "ollama":
@@ -765,12 +782,15 @@ async def context_window(config: Mapping[str, Any], model: str) -> int | None:
                     if response.status < 400:
                         payload = await response.json()
                         info = payload.get("model_info") if isinstance(payload, Mapping) else {}
-                        for key, value in (info or {}).items():
-                            if key.endswith(".context_length"):
-                                return int(value)
-                        if isinstance(info, Mapping) and info.get("context_length"):
-                            return int(info["context_length"])
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+                        if isinstance(info, Mapping):
+                            for key, value in info.items():
+                                if key.endswith(".context_length"):
+                                    parsed = _positive_int(value)
+                                    if parsed:
+                                        return parsed
+                            if info.get("context_length"):
+                                return _positive_int(info["context_length"]) or None
+        except (aiohttp.ClientError, asyncio.TimeoutError, TypeError, ValueError):
             return None
         return None
     return None
@@ -1041,7 +1061,7 @@ async def embed(config: Mapping[str, Any], texts: list[str], model: str = "") ->
     try:
         vectors = await _embed_impl(config, texts, model)
     except BaseException:
-        await _release_model_activity(key, config, model, True)
+        await _release_model_activity(key, config, model, False)
         raise
     else:
         await _release_model_activity(key, config, model, True)
