@@ -52,3 +52,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `console.py`: Captured `total = len(collected)` before slicing `collected[-count:]`.
   - `tests/test_debug_console.py`: Added `test_recent_reports_total_before_truncation`.
+
+## 7. `populateThinkingLevelMenu()` reading stale `state.config`
+
+- **Why:** Changing `#ccb-provider`, `#ccb-base-url`, or `#ccb-model` in Settings did not update the thinking-level dropdown until **Save**, because `populateThinkingLevelMenu()` read `state.config` instead of the live input values. The `#ccb-base-url` change handler also skipped calling `populateThinkingLevelMenu()`.
+- **What:**
+  - `web/chatbot.js`: Updated `populateThinkingLevelMenu()` to read `#ccb-provider`, `#ccb-base-url`, and `#ccb-model` from `state.dom.root` when present (falling back to `state.config`), and called it on `#ccb-base-url` changes.
+  - `tests/test_chatbot.cjs`: Added `"populateThinkingLevelMenu uses live Settings DOM values before Save"`.

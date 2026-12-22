@@ -906,7 +906,10 @@ function wireUi() {
     populateThinkingLevelMenu();
     refreshModels();
   });
-  root.querySelector("#ccb-base-url").addEventListener("change", () => refreshModels());
+  root.querySelector("#ccb-base-url").addEventListener("change", () => {
+    populateThinkingLevelMenu();
+    refreshModels();
+  });
   root.querySelector("#ccb-embedding-provider").addEventListener("change", () => { applyEmbeddingDefaultUrl(); refreshEmbedModels("", "#ccb-embedding-model"); });
   root.querySelector("#ccb-embedding-base-url").addEventListener("change", () => refreshEmbedModels("", "#ccb-embedding-model"));
   root.querySelector("#ccb-embedding-refresh").addEventListener("click", () => refreshEmbedModels("", "#ccb-embedding-model"));
@@ -3186,9 +3189,12 @@ function supportedThinkingLevels(provider, baseUrl, model) {
 function populateThinkingLevelMenu() {
   const select = state.dom.root?.querySelector("#ccb-thinking-level");
   if (!select) return;
-  const provider = state.config?.provider || "";
-  const baseUrl = state.config?.base_url || "";
-  const model = state.config?.model || "";
+  const providerEl = state.dom.root?.querySelector("#ccb-provider");
+  const baseUrlEl = state.dom.root?.querySelector("#ccb-base-url");
+  const modelEl = state.dom.root?.querySelector("#ccb-model");
+  const provider = providerEl ? providerEl.value : state.config?.provider || "";
+  const baseUrl = baseUrlEl ? baseUrlEl.value : state.config?.base_url || "";
+  const model = modelEl ? modelEl.value : state.config?.model || "";
   const levels = supportedThinkingLevels(provider, baseUrl, model);
   const selected = state.config?.thinking?.level || "auto";
   select.innerHTML = "";

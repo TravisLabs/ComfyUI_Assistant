@@ -1205,3 +1205,27 @@ test("overlapping chat cards remain dismissible via a stack without leaving prom
   assert.equal(state.pendingCards.length, 0);
   assert.equal(state.pendingCard, null);
 });
+
+test("populateThinkingLevelMenu uses live Settings DOM values before Save", () => {
+  const mkSelect = (value = "") => ({
+    value, innerHTML: "", title: "", options: [],
+    appendChild(opt) { this.options.push(opt.value); },
+  });
+  const fields = {
+    "#ccb-thinking-level": mkSelect("auto"),
+    "#ccb-provider": { value: "openai" },
+    "#ccb-base-url": { value: "https://api.openai.com/v1" },
+    "#ccb-model": { value: "gpt-5.1" },
+  };
+  const state = {
+    config: { provider: "strata", base_url: "http://local/v1", model: "local", thinking: { level: "high" } },
+    dom: { root: { querySelector: (sel) => fields[sel] || null } },
+  };
+  const c = load(["populateThinkingLevelMenu", "supportedThinkingLevels"], {
+    state,
+    el: (_tag, attrs = {}) => attrs,
+  });
+  c.populateThinkingLevelMenu();
+  assert.deepEqual(fields["#ccb-thinking-level"].options, ["auto", "off", "low", "medium", "high"]);
+  assert.equal(fields["#ccb-thinking-level"].value, "high");
+});
