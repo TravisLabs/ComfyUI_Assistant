@@ -188,3 +188,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `web/chatbot.js`: When `limits.tool_result_chars` is positive and a `get_node_docs` payload exceeds it, preserved `result.node` and metadata intact while popping trailing entries from `results` and `examples` until within budget (setting `truncated: true` if any were dropped). Guarded `limitSetting` with `typeof limitSetting === "function"` for isolated test contexts.
   - `tests/test_chatbot.cjs`: Added `"recordToolResult trims get_node_docs supplementary arrays under tool_result_chars while preserving node"`.
+
+## 26. Slice relative to `archiveIndex` in `restorePreviousChat()`
+
+- **Why:** `compactArchiveMessage()` scans `state.messages` from the end, but `restorePreviousChat()` hardcoded `state.messages.slice(1 + retainedTail)`, dropping or duplicating messages if the archive message was at an index greater than `0`.
+- **What:**
+  - `web/chatbot.js`: Computed `archiveIndex = state.messages.indexOf(archive)`, preserved `state.messages.slice(0, archiveIndex)`, and sliced after `archiveIndex + 1 + retainedTail`.
+  - `tests/test_chatbot.cjs`: Added `"restorePreviousChat slices relative to archive index when archive is not at index 0"`.

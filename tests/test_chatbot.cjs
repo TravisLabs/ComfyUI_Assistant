@@ -1339,3 +1339,34 @@ test("recordToolResult trims get_node_docs supplementary arrays under tool_resul
   assert.equal(parsed.results.length, 0);
   assert.equal(parsed.examples.length, 0);
 });
+
+test("restorePreviousChat slices relative to archive index when archive is not at index 0", async () => {
+  const state = {
+    sessionKey: "wf1",
+    messages: [
+      { role: "system", content: "prefix" },
+      {
+        role: "system",
+        content: "Summary",
+        compaction_archive: [{ role: "user", content: "old" }, { role: "user", content: "tail1" }],
+        compaction_tail_count: 1,
+      },
+      { role: "user", content: "tail1" },
+      { role: "assistant", content: "after" },
+    ],
+  };
+  const c = load(["restorePreviousChat", "compactArchiveMessage"], {
+    state,
+    resolveWorkflowKey: () => "wf1",
+    renderHistory() {},
+    updateContextStatus() {},
+    updateCompactionButton() {},
+    appendNotice() {},
+    saveHistory: async () => {},
+  });
+  assert.equal(await c.restorePreviousChat(), true);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(state.messages.map((m) => m.content))),
+    ["prefix", "old", "tail1", "after"]
+  );
+});

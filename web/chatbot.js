@@ -4279,9 +4279,10 @@ async function restorePreviousChat() {
   if (!owner || owner !== state.sessionKey) return false;
   const archive = compactArchiveMessage();
   if (!archive) return false;
+  const archiveIndex = state.messages.indexOf(archive);
   const retainedTail = Math.max(0, Number(archive.compaction_tail_count) || 0);
-  const messagesAfterRetainedTail = state.messages.slice(1 + retainedTail);
-  state.messages = [...archive.compaction_archive, ...messagesAfterRetainedTail];
+  const messagesAfterRetainedTail = state.messages.slice(archiveIndex + 1 + retainedTail);
+  state.messages = [...state.messages.slice(0, archiveIndex), ...archive.compaction_archive, ...messagesAfterRetainedTail];
   renderHistory();
   updateContextStatus();
   updateCompactionButton();
