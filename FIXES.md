@@ -24,3 +24,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `web/chatbot.js`: Tracked open card closers in `state.pendingCards` while keeping `state.pendingCard` pointing at the top card for backwards compatibility (`Escape` pops the top card; `cancelWorkflowTests`, `cancelAgent`, and `injectInstruction` close all open cards). Added a `closed` guard so each card resolves once.
   - `tests/test_chatbot.cjs`: Added `"overlapping chat cards remain dismissible via a stack without leaving promises hanging"`.
+
+## 3. `kb.node_docs()` exceeding requested `limit`
+
+- **Why:** The `source_kind = 'node'` query had no `LIMIT`, and the follow-up `pack` query used `max(1, limit - len(results))`. When node chunks met or exceeded `limit`, `node_docs()` still returned extra node chunks plus at least one pack chunk.
+- **What:**
+  - `kb.py`: Added `LIMIT ?` to the `source_kind = 'node'` query when `limit` is positive, guarded the `pack` query with `not limit or len(results) < limit`, and replaced `max(1, limit - len(results))` with `limit - len(results)`.
+  - `tests/test_storage.py`: Added `test_node_docs_respects_limit`.

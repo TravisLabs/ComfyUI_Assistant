@@ -159,6 +159,25 @@ class KnowledgeBaseTest(unittest.TestCase):
         self.assertEqual(node["node_type"], "KSampler")
         self.assertTrue(any(item["source"] == "KSampler" for item in node["results"]))
 
+    def test_node_docs_respects_limit(self):
+        conn = kb._connect()
+        try:
+            kb._init(conn)
+            kb._insert_chunks(
+                conn,
+                [
+                    ("node", "MyNode", "mypack", "", "", "MyNode", "S1", "MyNode schema 1"),
+                    ("node", "MyNode", "mypack", "", "", "MyNode", "S2", "MyNode schema 2"),
+                    ("pack", "mypack", "mypack", "/x/readme.md", "", "readme", "Intro", "How to use MyNode"),
+                ],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(len(kb.node_docs("MyNode", limit=1)["results"]), 1)
+        self.assertEqual(len(kb.node_docs("MyNode", limit=2)["results"]), 2)
+        self.assertEqual(len(kb.node_docs("MyNode", limit=3)["results"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

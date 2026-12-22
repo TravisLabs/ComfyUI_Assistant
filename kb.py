@@ -1499,15 +1499,16 @@ def node_docs(node_type: str, limit: int = 0) -> dict[str, Any]:
             (node_type,),
         ).fetchone()
         pack = row[0] if row else ""
-        results = [
-            _row_to_result(item, node_type)
-            for item in conn.execute(
-                "SELECT source_kind, source, pack, path, url, title, heading, content "
-                "FROM chunks WHERE source_kind = 'node' AND source = ?",
-                (node_type,),
-            ).fetchall()
-        ]
-        if pack:
+        node_sql = (
+            "SELECT source_kind, source, pack, path, url, title, heading, content "
+            "FROM chunks WHERE source_kind = 'node' AND source = ?"
+        )
+        node_args: list[Any] = [node_type]
+        if limit:
+            node_sql += " LIMIT ?"
+            node_args.append(limit)
+        results = [_row_to_result(item, node_type) for item in conn.execute(node_sql, node_args).fetchall()]
+        if pack and (not limit or len(results) < limit):
             pack_sql = (
                 "SELECT source_kind, source, pack, path, url, title, heading, content "
                 "FROM chunks WHERE source_kind = 'pack' AND pack = ? AND instr(lower(content), lower(?)) > 0"
@@ -1515,7 +1516,7 @@ def node_docs(node_type: str, limit: int = 0) -> dict[str, Any]:
             pack_args: list[Any] = [pack, node_type]
             if limit:
                 pack_sql += " LIMIT ?"
-                pack_args.append(max(1, limit - len(results)))
+                pack_args.append(limit - len(results))
             results.extend(
                 _row_to_result(item, node_type) for item in conn.execute(pack_sql, pack_args).fetchall()
             )
