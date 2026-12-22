@@ -101,3 +101,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `experience.py`: Appended `ORDER BY id DESC` to `_SELECT_ENABLED`.
   - `tests/test_experience.py`: Added `test_list_experiences_enabled_only_is_ordered_newest_first`.
+
+## 14. `asyncio.run()` inside sync helpers in `kb.py`
+
+- **Why:** `_effective_chunk_chars`, `_resolve_embed_model`, `index_embeddings`, and `_vector_search` called `asyncio.run()` directly, which raises `RuntimeError` if invoked from a thread with a running event loop.
+- **What:**
+  - `kb.py`: Added `_run_async(coro)` which runs `asyncio.run(coro)` directly when no loop is running, or on a daemon helper thread (propagating exceptions) when a loop is already running; updated all 6 call sites to use `_run_async()`.
+  - `tests/test_kb_embeddings.py`: Added `test_run_async_works_inside_running_event_loop`.

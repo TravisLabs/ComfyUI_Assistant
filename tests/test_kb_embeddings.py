@@ -145,3 +145,14 @@ class EmbeddingTest(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0], 0)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM embedding_fragments").fetchone()[0], 0)
         self.assertEqual(kb._state["embed_error"], "offline")
+
+    def test_run_async_works_inside_running_event_loop(self):
+        import asyncio
+
+        async def _sample():
+            return 42
+
+        async def _caller():
+            return kb._run_async(_sample())
+
+        self.assertEqual(asyncio.run(_caller()), 42)

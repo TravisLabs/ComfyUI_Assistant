@@ -264,6 +264,28 @@ def _chunks_for_text(text: str, max_chars: int = CHUNK_CHARS, overlap: int = CHU
     return result
 
 
+def _run_async(coro: Any) -> Any:
+    """Run a coroutine from sync code even if the caller already has a running event loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    outcome: dict[str, Any] = {}
+
+    def _runner() -> None:
+        try:
+            outcome["value"] = asyncio.run(coro)
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=_runner, daemon=True)
+    thread.start()
+    thread.join()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("value")
+
+
 def _effective_chunk_chars(refresh: bool = False) -> tuple[int, int]:
     """Chunk size/overlap for indexing: an explicit setting, else the embedding budget."""
     overlap = _limit("kb_chunk_overlap", 150) or 0
@@ -282,7 +304,7 @@ def _effective_chunk_chars(refresh: bool = False) -> tuple[int, int]:
         if config is not None:
             resolved = _resolve_embed_model(config, model)
             if resolved:
-                _tokens, chars, source = asyncio.run(_providers_module().embedding_limits(config, resolved))
+                _tokens, chars, source = _run_async(_providers_module().embedding_limits(config, resolved))
                 if chars > 0 and source != "fallback":
                     return chars, overlap
     except Exception:
@@ -863,7 +885,7 @@ def _resolve_embed_model(config: Mapping[str, Any], model: str) -> str:
     if model:
         return model
     try:
-        return asyncio.run(_providers_module().resolve_embedding_model(config, model))
+        return _run_async(_providers_module().resolve_embedding_model(config, model))
     except Exception:
         return ""
 
@@ -888,7 +910,7 @@ def index_embeddings(force_rebuild: bool = False) -> int:
     identity_fn = getattr(_providers_module(), "embedding_identity", None)
     identity = identity_fn(config, model) if identity_fn else model
     try:
-        window_tokens, budget_chars, window_source = asyncio.run(providers.embedding_limits(config, model))
+        window_tokens, budget_chars, window_source = _run_async(providers.embedding_limits(config, model))
     except Exception as exc:
         _state["embed_error"] = str(exc)
         _state["embed_reason"] = "Embedding window unavailable; existing vectors retained"
@@ -977,7 +999,7 @@ def index_embeddings(force_rebuild: bool = False) -> int:
                 vectors = []
                 for offset in range(0, len(parts), EMBED_BATCH):
                     texts = [text for _, _, text in parts[offset:offset + EMBED_BATCH]]
-                    received = asyncio.run(providers.embed(config, texts, model))
+                    received = _run_async(providers.embed(config, texts, model))
                     if len(received) != len(texts) or any(not vector for vector in received):
                         raise ValueError("Embedding provider returned an incomplete batch; pending chunks will retry.")
                     vectors.extend(received)
@@ -1123,11 +1145,11 @@ def _vector_search(conn: sqlite3.Connection, query: str, limit: int, source: str
     if matrix is None:
         return []
     try:
-        tokens, _chars, _source = asyncio.run(providers.embedding_limits(config, model))
+        tokens, _chars, _source = _run_async(providers.embedding_limits(config, model))
     except Exception:
         tokens = 512
     try:
-        vectors = asyncio.run(providers.embed(config, [part for part in embedding_parts(str(query), tokens) if part.strip()], model))
+        vectors = _run_async(providers.embed(config, [part for part in embedding_parts(str(query), tokens) if part.strip()], model))
     except Exception:
         return []
     if not vectors or not vectors[0]:
