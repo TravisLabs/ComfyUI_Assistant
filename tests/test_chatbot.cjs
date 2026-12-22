@@ -1166,3 +1166,12 @@ test("lookup tool wrappers apply advertised defaults when limit is omitted, null
   assert.equal((await c.searchInstalledNodes("", 0)).count, 25);
   assert.equal((await c.searchInstalledNodes("", 4)).count, 4);
 });
+
+test("extractInlineActions ignores null and non-object JSON entries", () => {
+  const c = load(["extractInlineActions"]);
+  const text = [
+    "```json\nnull\n```",
+    "```json\n[null, 123, \"str\", {\"name\": \"search_docs\", \"args\": {\"query\": \"ok\"}}]\n```",
+  ].join("\n");
+  assert.deepEqual(JSON.parse(JSON.stringify(c.extractInlineActions(text))), [{ name: "search_docs", arguments: { query: "ok" } }]);
+});

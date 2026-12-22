@@ -2695,6 +2695,7 @@ function extractInlineActions(text) {
       continue;
     }
     for (const item of Array.isArray(parsed) ? parsed : [parsed]) {
+      if (!item || typeof item !== "object") continue;
       const name = item.tool || item.action || item.name;
       if (name) actions.push({ name, arguments: item.arguments || item.args || item.params || {} });
     }
