@@ -160,3 +160,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `web/chatbot.js`: Updated `historyMessageSnapshot(message, options)` (preserving `Array.prototype.map` compatibility when `options` is a numeric index) to omit nested archives when `options?.includeArchive === false`. Both recursive archive snapshots and `compactContext()` now keep only a single archive level.
   - `tests/test_chatbot.cjs`: Added `"repeated compaction does not nest compaction_archive recursively"`.
+
+## 22. Run `prepareContext()` between tool-loop iterations in `runAgent()`
+
+- **Why:** `prepareContext()` only ran once per user message in `submitInput()`, so multi-step tool loops could accumulate large tool results and exceed the context window mid-turn even with `auto_compact` enabled.
+- **What:**
+  - `web/chatbot.js`: Called `prepareContext()` before every follow-up iteration in `runAgent()` (guarded with `typeof prepareContext === "function"` and followed by a cancellation/`runId` check).
+  - `tests/test_chatbot.cjs`: Added `"runAgent calls prepareContext before subsequent tool-loop turns"`.

@@ -1290,3 +1290,34 @@ test("repeated compaction does not nest compaction_archive recursively", async (
   const snap = c.historyMessageSnapshot(state.messages[0]);
   assert.equal(snap.compaction_archive[0].compaction_archive, undefined);
 });
+
+test("runAgent calls prepareContext before subsequent tool-loop turns", async () => {
+  const events = [];
+  let turn = 0;
+  const state = { runId: 0, messages: [], pendingInjections: [], config: {} };
+  const c = load(["limitSetting", "isLookupTool", "runToolBatch", "runAgent", "runTool", "recordToolResult"], {
+    state,
+    setBusy() {},
+    flushInjections: () => 0,
+    prepareContext: async () => { events.push("prepare"); },
+    streamAssistantReply: async () => {
+      turn += 1;
+      events.push(`stream-${turn}`);
+      if (turn === 1) return { text: "", reasoning: "", toolCalls: [{ id: "1", name: "search_docs", arguments: "{}" }] };
+      return { text: "done", reasoning: "", toolCalls: [] };
+    },
+    executeTool: async () => ({ ok: true }),
+    extractInlineActions: () => [],
+    toOpenAiToolCall: (call) => call,
+    safeParse: () => ({}),
+    safeStringify: (v) => JSON.stringify(v),
+    appendNotice() {},
+    appendBubble() {},
+    saveHistory: async () => {},
+    scrollMessages() {},
+    debugLog() {},
+    truncate: (s) => s,
+  });
+  await c.runAgent();
+  assert.deepEqual(JSON.parse(JSON.stringify(events)), ["stream-1", "prepare", "stream-2"]);
+});

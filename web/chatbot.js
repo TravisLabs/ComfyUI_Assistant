@@ -2406,9 +2406,15 @@ async function runAgent() {
   state.runArranged = false;
   setBusy(true);
   try {
+    let firstTurn = true;
     while (true) {
       if (state.cancelled || state.runId !== runId) return;
       flushInjections();
+      if (!firstTurn && typeof prepareContext === "function") {
+        await prepareContext();
+        if (state.cancelled || state.runId !== runId) return;
+      }
+      firstTurn = false;
       const { text, toolCalls, reasoning } = await streamAssistantReply();
       if (state.cancelled || state.runId !== runId) return;
       if (!toolCalls.length) {
