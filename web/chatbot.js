@@ -3336,6 +3336,7 @@ async function refreshModels(isTest = false) {
     if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
     state.availableModels = payload.models || [];
     setModelOptions(state.availableModels, current);
+    populateThinkingLevelMenu();
     setStatus(`Connected. ${state.availableModels.length} model(s) available.`);
     detectVision();
     detectContextWindow();

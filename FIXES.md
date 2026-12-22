@@ -125,3 +125,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `providers.py`: Rejected `bool` in `_positive_int()`, checked `_positive_int(loaded_context_length) or _positive_int(max_context_length) or None` for LM Studio, and guarded the Ollama `model_info` loop with `isinstance(info, Mapping)`.
   - `tests/test_provider_parsing.py`: Extended `test_context_window_ignores_non_scalar_json_values`.
+
+## 17. `refreshModels()` leaving `#ccb-thinking-level` stale
+
+- **Why:** After switching `#ccb-provider` or `#ccb-base-url`, `refreshModels()` updated `#ccb-model` programmatically via `setModelOptions()` (no DOM `change` event) without re-running `populateThinkingLevelMenu()`, so the menu stayed stuck on `["auto"]` until the user manually changed the model or clicked Save.
+- **What:**
+  - `web/chatbot.js`: Called `populateThinkingLevelMenu()` immediately after `setModelOptions()` in `refreshModels()`.
+  - `tests/test_chatbot.cjs`: Added `"refreshModels updates thinking-level menu after setting model options"`.

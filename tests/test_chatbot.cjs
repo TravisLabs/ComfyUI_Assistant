@@ -1240,3 +1240,23 @@ test("populateThinkingLevelMenu uses live Settings DOM values before Save", () =
   assert.deepEqual(fields["#ccb-thinking-level"].options, ["auto", "off", "low", "medium", "high"]);
   assert.equal(fields["#ccb-thinking-level"].value, "high");
 });
+
+test("refreshModels updates thinking-level menu after setting model options", async () => {
+  const calls = [];
+  const state = { availableModels: [], dom: { root: { querySelector: () => ({ value: "gpt-5.1" }) } } };
+  const c = load(["refreshModels"], {
+    state,
+    collectSettings: () => ({}),
+    assistantFetchApi: async () => ({ ok: true, json: async () => ({ models: ["gpt-5.1"] }) }),
+    setModelOptions: (models) => calls.push(["setModelOptions", models]),
+    populateThinkingLevelMenu: () => calls.push(["populateThinkingLevelMenu"]),
+    setStatus() {},
+    detectVision() {},
+    detectContextWindow() {},
+  });
+  await c.refreshModels();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ["setModelOptions", ["gpt-5.1"]],
+    ["populateThinkingLevelMenu"],
+  ]);
+});
