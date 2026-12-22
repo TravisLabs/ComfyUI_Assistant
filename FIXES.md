@@ -80,3 +80,10 @@ Summary of bugs fixed on the `misc-fixes` branch, what was changed, and why.
 - **What:**
   - `providers.py`: Reused `_positive_int(...)` and included `TypeError` in both exception clauses. In the `ollama` branch, skip non-positive/invalid `*.context_length` entries and continue checking fallback keys.
   - `tests/test_provider_parsing.py`: Added `test_context_window_ignores_non_scalar_json_values`.
+
+## 11. `providers.embed()` marking model as used on failure
+
+- **Why:** In `embed()`, the `except BaseException:` path passed `embedding_used=True` to `_release_model_activity()`. If `_embed_impl()` failed before using the provider (e.g. validation error or unreachable endpoint), the model was added to `_used_embedding_models` and scheduled for background idle unloading even though it had not been used.
+- **What:**
+  - `providers.py`: Passed `False` to `_release_model_activity()` in the exception branch so the lease is released without marking the model as used (preserving state if a prior call succeeded).
+  - `tests/test_provider_parsing.py`: Added `test_embed_failure_does_not_mark_model_used`.

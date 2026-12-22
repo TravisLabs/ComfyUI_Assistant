@@ -624,6 +624,16 @@ class ResolvedMaxTokensTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(providers.aiohttp, "ClientSession", return_value=FakeSession(lms_payload)):
             self.assertIsNone(await providers.context_window({"provider": "lmstudio", "base_url": "http://x/v1"}, "m"))
 
+    async def test_embed_failure_does_not_mark_model_used(self):
+        config = {"provider": "lmstudio", "base_url": "http://embed-fail/v1", "limits": {"embedding_idle_unload_seconds": 0}}
+        key = providers._connection_identity(providers.embedding_connection(config), "never-loaded")
+        providers._used_embedding_models.discard(key)
+        with patch.object(providers, "_embed_impl", new=AsyncMock(side_effect=ValueError("too small"))):
+            with self.assertRaises(ValueError):
+                await providers.embed(config, ["hello"], "never-loaded")
+        self.assertNotIn(key, providers._used_embedding_models)
+        self.assertNotIn(key, providers._active_models)
+
 
 if __name__ == "__main__":
     unittest.main()

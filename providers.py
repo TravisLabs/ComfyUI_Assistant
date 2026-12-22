@@ -1043,7 +1043,7 @@ async def embed(config: Mapping[str, Any], texts: list[str], model: str = "") ->
     try:
         vectors = await _embed_impl(config, texts, model)
     except BaseException:
-        await _release_model_activity(key, config, model, True)
+        await _release_model_activity(key, config, model, False)
         raise
     else:
         await _release_model_activity(key, config, model, True)
