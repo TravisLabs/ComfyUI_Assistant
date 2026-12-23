@@ -449,6 +449,15 @@ const state = {
   experience: [],
   runTaskText: "",
   runCaptureInstalled: false,
+  docked: false,
+  dockTabActive: false,
+  dockOpenedPanel: false,
+  dockPendingOpen: false,
+  dockSyncing: false,
+  dockObserver: null,
+  dockPanel: null,
+  dockHost: null,
+  dockTab: null,
   dom: {},
 };
 
@@ -469,7 +478,6 @@ function el(tag, props = {}, children = []) {
 function buildUi() {
   const root = el("div", { id: "ccb-root" });
   root.innerHTML = `
-    <button class="ccb-fab" title="ComfyUI Assistant (drag to move)">&#128172;</button>
     <div class="ccb-panel">
       <div class="ccb-header">
         <span class="ccb-title">ComfyUI Assistant</span>
@@ -849,7 +857,6 @@ function buildUi() {
 
   state.dom = {
     root,
-    fab: root.querySelector(".ccb-fab"),
     panel: root.querySelector(".ccb-panel"),
     header: root.querySelector(".ccb-header"),
     messages: root.querySelector(".ccb-messages"),
@@ -865,15 +872,7 @@ function buildUi() {
 }
 
 function wireUi() {
-  const { fab, panel, header, input, send, root } = state.dom;
-
-  fab.addEventListener("click", (event) => {
-    if (fab.dataset.dragged === "1") {
-      event.preventDefault();
-      return;
-    }
-    togglePanel(!panel.classList.contains("ccb-open"));
-  });
+  const { panel, header, input, send, root } = state.dom;
 
   root.querySelector('[data-action="close"]').addEventListener("click", () => togglePanel(false));
   root.querySelector('[data-action="new"]').addEventListener("click", () => startNewChat());
@@ -995,10 +994,8 @@ function wireUi() {
     event.target.value = "";
   });
 
-  makeDraggable(fab, fab);
   makeDraggable(panel, header);
-  restorePosition(fab, "ccb-fab-pos", { right: "24px", bottom: "96px" });
-  restorePosition(panel, "ccb-panel-pos", null);
+  restorePosition(panel, "ccb-panel-pos", { right: "16px", top: "60px" });
 }
 
 function selectTab(name) {
@@ -1022,43 +1019,282 @@ function refreshOptionalSettings() {
   void refreshKbStatus();
 }
 
-function togglePanel(open) {
-  const { panel, fab } = state.dom;
-  panel.classList.toggle("ccb-open", open);
-  fab.classList.toggle("ccb-hidden", open);
-  if (open) {
-    if (!localStorage.getItem("ccb-panel-pos")) {
-      placePanelNearFab();
+function isAssistantOpen() {
+  if (state.docked) {
+    return Boolean(state.dockTabActive && state.dockPanel?.isConnected && state.dockHost?.isConnected);
+  }
+  return Boolean(state.dom.panel?.classList.contains("ccb-open"));
+}
+
+function updateToolbarButtonState() {
+  if (typeof document === "undefined") return;
+  const open = isAssistantOpen();
+  document.querySelectorAll(".ccb-toolbar-btn").forEach((button) => {
+    button.classList.toggle("ccb-toolbar-active", open);
+    button.setAttribute("aria-pressed", open ? "true" : "false");
+  });
+}
+
+function findPropertiesPanel() {
+  if (typeof document === "undefined") return null;
+  return document.querySelector('[data-testid="properties-panel"]');
+}
+
+function findPropertiesPanelToggleButton(panel) {
+  if (typeof document === "undefined") return null;
+  if (panel) {
+    return (
+      panel.querySelector('button[aria-label="Toggle properties panel"]')
+      || panel.querySelector('button:has(i[class*="lucide--panel-right"]), button:has(i[class*="lucide--panel-left"])')
+    );
+  }
+  const byLabel = Array.from(document.querySelectorAll('button[aria-label="Toggle properties panel"]'))
+    .find((button) => !button.closest?.('[data-testid="properties-panel"]'));
+  if (byLabel) return byLabel;
+  return document.querySelector(
+    '[data-testid="top-menu-actionbars"] button:has(i[class*="lucide--panel-right"]), '
+    + '[data-testid="top-menu-actionbars"] button:has(i[class*="lucide--panel-left"])',
+  );
+}
+
+function onAssistantOpenEffects() {
+  if (!state.messages?.length && state.dom.messages && !state.dom.messages.dataset?.welcomed) {
+    state.dom.messages.dataset.welcomed = "1";
+    appendNotice("Hi! Ask me to inspect your workflow, add or remove nodes, or find custom nodes.");
+  }
+  scrollMessages();
+  state.dom.input?.focus?.();
+  startKbOnAssistantOpen();
+}
+
+function createOverviewTabElement() {
+  const tab = document.createElement("button");
+  tab.id = "ccb-overview-tab";
+  tab.type = "button";
+  tab.setAttribute("role", "tab");
+  tab.setAttribute("data-testid", "panel-tab-assistant");
+  tab.setAttribute("aria-selected", "false");
+  tab.setAttribute("aria-controls", "ccb-dock-host");
+  tab.setAttribute("data-state", "inactive");
+  tab.setAttribute("tabindex", "-1");
+  tab.textContent = "Assistant";
+  tab.addEventListener("click", () => {
+    state.dockOpenedPanel = false;
+    setDockTabActive(true);
+  });
+  tab.addEventListener("keydown", (event) => {
+    const tablist = tab.parentElement;
+    if (!tablist) return;
+    const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+    const index = tabs.indexOf(tab);
+    let target = -1;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") target = (index + 1) % tabs.length;
+    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") target = (index - 1 + tabs.length) % tabs.length;
+    else if (event.key === "Home") target = 0;
+    else if (event.key === "End") target = tabs.length - 1;
+    if (target !== -1) {
+      event.preventDefault();
+      tabs[target].focus();
     }
-    if (!state.messages.length && !state.dom.messages.dataset.welcomed) {
-      state.dom.messages.dataset.welcomed = "1";
-      appendNotice("Hi! Ask me to inspect your workflow, add or remove nodes, or find custom nodes.");
-    }
-    scrollMessages();
-    state.dom.input.focus();
-    startKbOnAssistantOpen();
+  });
+  return tab;
+}
+
+function setDockTabActive(active, options = {}) {
+  const panel = state.dockPanel;
+  const tab = state.dockTab;
+  const wasActive = Boolean(state.dockTabActive);
+  state.dockTabActive = Boolean(active);
+  if (panel?.classList) {
+    panel.classList.toggle("ccb-assistant-active", state.dockTabActive);
+  }
+  if (tab) {
+    tab.setAttribute("aria-selected", state.dockTabActive ? "true" : "false");
+    tab.setAttribute("data-state", state.dockTabActive ? "active" : "inactive");
+    tab.setAttribute("tabindex", state.dockTabActive ? "0" : "-1");
+  }
+  if (state.dom.root?.classList) {
+    state.dom.root.classList.toggle("ccb-docked", state.docked);
+    state.dom.root.classList.remove("ccb-parked");
+  }
+  updateToolbarButtonState();
+  if (options.silent) return;
+  if (state.dockTabActive) {
+    if (!wasActive) onAssistantOpenEffects();
   } else {
     clearTimeout(state.kbTimer);
   }
 }
 
-function placePanelNearFab() {
-  const { panel, fab } = state.dom;
-  const gap = 12;
-  let left = fab.offsetLeft - panel.offsetWidth - gap;
-  if (left < gap) left = fab.offsetLeft;
-  let top = fab.offsetTop + fab.offsetHeight - panel.offsetHeight;
-  top = Math.max(gap, Math.min(top, window.innerHeight - panel.offsetHeight - gap));
-  left = Math.max(gap, Math.min(left, window.innerWidth - panel.offsetWidth - gap));
-  panel.style.left = `${left}px`;
-  panel.style.top = `${top}px`;
-  panel.style.right = "auto";
-  panel.style.bottom = "auto";
+function parkDockedRoot() {
+  const root = state.dom.root;
+  const hadActiveTab = state.dockTabActive;
+  state.docked = false;
+  state.dockTabActive = false;
+  state.dockPanel = null;
+  state.dockHost = null;
+  state.dockTab = null;
+  if (!state.dockPendingOpen) {
+    state.dockOpenedPanel = false;
+  }
+  if (root) {
+    root.classList.remove("ccb-docked");
+    root.classList.add("ccb-parked");
+    state.dom.panel?.classList.remove("ccb-open");
+    if (typeof document !== "undefined" && document.body && root.parentElement !== document.body) {
+      document.body.appendChild(root);
+    }
+  }
+  if (hadActiveTab) clearTimeout(state.kbTimer);
+  updateToolbarButtonState();
+}
+
+function syncOverviewDock() {
+  if (state.dockSyncing || !state.dom.root) return;
+  state.dockSyncing = true;
+  try {
+    const overviewPanel = findPropertiesPanel();
+    if (!overviewPanel) {
+      if (state.docked || state.dockPanel) parkDockedRoot();
+      return;
+    }
+    const tablist = overviewPanel.querySelector('[role="tablist"]');
+    if (!tablist) return;
+
+    if (tablist.dataset?.ccbDockWired !== "1") {
+      if (tablist.dataset) tablist.dataset.ccbDockWired = "1";
+      tablist.addEventListener("click", (event) => {
+        const clicked = event.target?.closest?.('[role="tab"]');
+        if (clicked && clicked.id !== "ccb-overview-tab" && state.dockTabActive) {
+          state.dockOpenedPanel = false;
+          setDockTabActive(false);
+        }
+      });
+    }
+
+    let tab = state.dockTab;
+    if (!tab || !overviewPanel.contains(tab)) {
+      tab = overviewPanel.querySelector("#ccb-overview-tab") || createOverviewTabElement();
+    }
+    if (tablist.lastElementChild !== tab) {
+      tablist.appendChild(tab);
+    }
+
+    let host = state.dockHost;
+    if (!host || !overviewPanel.contains(host)) {
+      host = overviewPanel.querySelector("#ccb-dock-host");
+      if (!host) {
+        host = document.createElement("div");
+        host.id = "ccb-dock-host";
+        host.className = "ccb-dock-host";
+      }
+      overviewPanel.appendChild(host);
+    }
+
+    const root = state.dom.root;
+    if (root.parentElement !== host) {
+      host.appendChild(root);
+    }
+    root.classList.add("ccb-docked");
+    root.classList.remove("ccb-parked");
+    if (state.dom.panel) {
+      state.dom.panel.classList.remove("ccb-yield");
+      state.dom.panel.style.left = "";
+      state.dom.panel.style.top = "";
+      state.dom.panel.style.right = "";
+      state.dom.panel.style.bottom = "";
+    }
+
+    state.docked = true;
+    state.dockPanel = overviewPanel;
+    state.dockHost = host;
+    state.dockTab = tab;
+
+    if (state.dockPendingOpen) {
+      state.dockPendingOpen = false;
+      setDockTabActive(true);
+    } else {
+      setDockTabActive(state.dockTabActive, { silent: true });
+    }
+  } finally {
+    state.dockSyncing = false;
+  }
+}
+
+function installOverviewDock() {
+  if (typeof document === "undefined" || !document.body) return;
+  syncOverviewDock();
+  if (state.dockObserver || typeof MutationObserver === "undefined") return;
+  let scheduled = false;
+  const schedule = () => {
+    if (scheduled || state.dockSyncing) return;
+    scheduled = true;
+    const run = () => {
+      scheduled = false;
+      syncOverviewDock();
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+    else setTimeout(run, 0);
+  };
+  state.dockObserver = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      if (state.dom.root?.contains(mutation.target)) continue;
+      schedule();
+      return;
+    }
+  });
+  state.dockObserver.observe(document.body, { childList: true, subtree: true });
+}
+
+function togglePanel(open) {
+  const { panel, root } = state.dom;
+  if (open) {
+    syncOverviewDock();
+    if (state.docked) {
+      setDockTabActive(true);
+      return;
+    }
+    if (findPropertiesPanel()) return;
+    const overviewToggle = findPropertiesPanelToggleButton(null);
+    if (overviewToggle) {
+      state.dockPendingOpen = true;
+      state.dockOpenedPanel = true;
+      overviewToggle.click();
+      setTimeout(syncOverviewDock, 0);
+      return;
+    }
+    root?.classList.remove("ccb-parked", "ccb-docked");
+    panel?.classList.add("ccb-open");
+    updateToolbarButtonState();
+    onAssistantOpenEffects();
+    return;
+  }
+  if (state.docked) {
+    const closeOverview = state.dockOpenedPanel && state.dockPanel?.isConnected;
+    state.dockOpenedPanel = false;
+    state.dockPendingOpen = false;
+    setDockTabActive(false);
+    if (closeOverview) {
+      const overviewToggle = findPropertiesPanelToggleButton(state.dockPanel);
+      if (overviewToggle) overviewToggle.click();
+    }
+    return;
+  }
+  state.dockPendingOpen = false;
+  state.dockOpenedPanel = false;
+  panel?.classList.remove("ccb-open");
+  clearTimeout(state.kbTimer);
+  updateToolbarButtonState();
+}
+
+function toggleAssistant() {
+  togglePanel(!isAssistantOpen());
 }
 
 function makeDraggable(element, handle) {
   let moved = false;
   handle.addEventListener("pointerdown", (event) => {
+    if (state.docked) return;
     const clickedButton = event.target.closest("button");
     if (event.button !== 0 || (handle !== element && clickedButton)) return;
     moved = false;
@@ -1114,8 +1350,7 @@ function makeDraggable(element, handle) {
 }
 
 function persistPosition(element) {
-  const key = element.classList.contains("ccb-fab") ? "ccb-fab-pos" : "ccb-panel-pos";
-  localStorage.setItem(key, JSON.stringify({ left: element.offsetLeft, top: element.offsetTop }));
+  localStorage.setItem("ccb-panel-pos", JSON.stringify({ left: element.offsetLeft, top: element.offsetTop }));
 }
 
 function restorePosition(element, key, fallback) {
@@ -3845,7 +4080,7 @@ async function refreshKbStatus() {
         element.appendChild(button);
       }
     }
-    const panelOpen = state.dom.panel.classList.contains("ccb-open");
+    const panelOpen = isAssistantOpen();
     clearTimeout(state.kbTimer);
     if (kb.building) {
       state.kbTimer = setTimeout(refreshKbStatus, 1000);
@@ -4096,6 +4331,10 @@ function setupCanvasCoexistence() {
     return Boolean(target.closest('.p-dialog, .p-dialog-mask, .comfy-modal, [role="dialog"]'));
   };
   document.addEventListener("focusin", (event) => {
+    if (state.docked) {
+      state.dom.panel?.classList.remove("ccb-yield");
+      return;
+    }
     state.dom.panel?.classList.toggle("ccb-yield", inComfyDialog(event.target));
   });
   document.addEventListener("keydown", (event) => {
@@ -4935,11 +5174,23 @@ function setupAssistant() {
     // placeholder, not a user-cleared conversation that may be saved.
     state.historyLoading = true;
     startSessionWatcher();
+    installOverviewDock();
     setupCanvasCoexistence();
     void initializeAssistantData();
 }
 
-app.registerExtension({ name: "ComfyUI.Assistant", setup: setupAssistant });
+app.registerExtension({
+  name: "ComfyUI.Assistant",
+  actionBarButtons: [
+    {
+      icon: "ccb-toolbar-icon",
+      tooltip: "ComfyUI Assistant",
+      class: "ccb-toolbar-btn",
+      onClick: () => toggleAssistant(),
+    },
+  ],
+  setup: setupAssistant,
+});
 
 async function initializeAssistantData() {
   try {
