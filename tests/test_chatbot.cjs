@@ -1427,6 +1427,12 @@ function makeDomNode(tag, attrs = {}) {
       this.children.push(child);
       return child;
     },
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx !== -1) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    },
     contains(target) {
       let cur = target;
       while (cur) {
@@ -1652,4 +1658,149 @@ test("togglePanel opens closed Workflow Overview, closes only when Assistant ope
   assert.equal(openEffects, 1);
   c.togglePanel(false);
   assert.equal(panel.classList.contains("ccb-open"), false);
+});
+
+test("applyDockMode switches between overview, floating, and sidebar modes preserving root", () => {
+  const body = makeDomNode("body");
+  const toolbarBtn = makeDomNode("button");
+  toolbarBtn.classList.add("ccb-toolbar-btn");
+  body.appendChild(toolbarBtn);
+
+  const root = makeDomNode("div", { id: "ccb-root" });
+  const panel = makeDomNode("div");
+  panel.classList.add("ccb-panel");
+  panel.style = { left: "", top: "", right: "", bottom: "" };
+  root.appendChild(panel);
+  body.appendChild(root);
+
+  const overviewPanel = makeDomNode("div", { "data-testid": "properties-panel" });
+  const tablist = makeDomNode("div", { role: "tablist" });
+  overviewPanel.appendChild(tablist);
+  body.appendChild(overviewPanel);
+
+  let registeredTab = null;
+  let sidebarCleanup = null;
+  let sidebarContainer = null;
+  let unregisteredId = null;
+  const executedCommands = [];
+  let restoredPositions = 0;
+
+  const app = {
+    extensionManager: {
+      registerSidebarTab(def) { registeredTab = def; },
+      unregisterSidebarTab(id) {
+        unregisteredId = id;
+        registeredTab = null;
+        if (sidebarCleanup) {
+          const fn = sidebarCleanup;
+          sidebarCleanup = null;
+          fn();
+        }
+      },
+      command: {
+        execute(cmd) {
+          executedCommands.push(cmd);
+          if (cmd === "Workspace.ToggleSidebarTab.comfyui-assistant" && registeredTab) {
+            if (sidebarCleanup) {
+              const fn = sidebarCleanup;
+              sidebarCleanup = null;
+              fn();
+            } else {
+              sidebarContainer = makeDomNode("div");
+              body.appendChild(sidebarContainer);
+              sidebarCleanup = registeredTab.render(sidebarContainer);
+            }
+          }
+        },
+      },
+    },
+  };
+
+  const state = {
+    config: { ui: { dock_mode: "overview" } },
+    docked: false, dockMode: "overview", dockTabActive: false, dockOpenedPanel: false, dockPendingOpen: false,
+    dockSyncing: false, dockPanel: null, dockHost: null, dockTab: null,
+    sidebarRegistered: false, sidebarContainer: null, sidebarActive: false,
+    kbTimer: null, dom: { root, panel },
+  };
+  const doc = {
+    body,
+    createElement: (tag) => makeDomNode(tag),
+    querySelector: (selector) => body.querySelector(selector),
+    querySelectorAll: (selector) => body.querySelectorAll(selector),
+  };
+  const c = load([
+    "getDockMode", "isAssistantOpen", "updateToolbarButtonState", "findPropertiesPanel",
+    "findPropertiesPanelToggleButton", "createOverviewTabElement", "setDockTabActive",
+    "parkDockedRoot", "syncOverviewDock", "unmountOverviewDock", "unregisterSidebarDock",
+    "ensureSidebarTab", "executeSidebarToggle", "applyDockMode", "togglePanel",
+  ], {
+    SIDEBAR_TAB_ID: "comfyui-assistant",
+    app,
+    document: doc,
+    state,
+    clearTimeout() {},
+    setTimeout() {},
+    installOverviewDock() { c.syncOverviewDock(); },
+    restorePosition(el) {
+      restoredPositions += 1;
+      el.style.left = "42px";
+      el.style.top = "84px";
+    },
+    onAssistantOpenEffects() {},
+  });
+
+  // Start docked in Workflow Overview and open.
+  c.applyDockMode("overview", { silent: true });
+  c.togglePanel(true);
+  assert.equal(state.docked, true);
+  assert.equal(state.dockTabActive, true);
+  assert.equal(root.parentElement.id, "ccb-dock-host");
+  assert.ok(overviewPanel.querySelector("#ccb-overview-tab"));
+
+  // Switch overview -> floating while open.
+  state.config.ui.dock_mode = "floating";
+  c.applyDockMode("floating");
+  assert.equal(state.docked, false);
+  assert.equal(overviewPanel.querySelector("#ccb-overview-tab"), null);
+  assert.equal(overviewPanel.classList.contains("ccb-assistant-active"), false);
+  assert.equal(root.parentElement, body);
+  assert.equal(root.classList.contains("ccb-docked"), false);
+  assert.equal(panel.classList.contains("ccb-open"), true);
+  assert.equal(panel.style.left, "42px");
+  assert.equal(restoredPositions, 1);
+
+  // Switch floating -> sidebar while open.
+  state.config.ui.dock_mode = "sidebar";
+  c.applyDockMode("sidebar");
+  assert.ok(registeredTab);
+  assert.equal(registeredTab.id, "comfyui-assistant");
+  assert.deepEqual(executedCommands, ["Workspace.ToggleSidebarTab.comfyui-assistant"]);
+  assert.equal(state.sidebarActive, true);
+  assert.equal(root.parentElement, sidebarContainer);
+  assert.equal(root.classList.contains("ccb-docked"), true);
+  assert.equal(root.classList.contains("ccb-sidebar"), true);
+  assert.equal(panel.classList.contains("ccb-open"), false);
+  assert.equal(panel.style.left, "");
+  assert.equal(c.isAssistantOpen(), true);
+
+  // Switching to another sidebar tab triggers cleanup and parks #ccb-root safely.
+  const cleanup = sidebarCleanup;
+  sidebarCleanup = null;
+  cleanup();
+  assert.equal(state.sidebarActive, false);
+  assert.equal(root.parentElement, body);
+  assert.equal(root.classList.contains("ccb-parked"), true);
+  assert.equal(c.isAssistantOpen(), false);
+
+  // Toggling via toolbar re-opens sidebar tab; switching back to overview unregisters it.
+  c.togglePanel(true);
+  assert.equal(state.sidebarActive, true);
+  state.config.ui.dock_mode = "overview";
+  c.applyDockMode("overview");
+  assert.equal(unregisteredId, "comfyui-assistant");
+  assert.equal(state.sidebarRegistered, false);
+  assert.equal(state.docked, true);
+  assert.equal(state.dockTabActive, true);
+  assert.equal(root.parentElement.id, "ccb-dock-host");
 });

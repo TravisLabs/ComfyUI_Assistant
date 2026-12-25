@@ -450,6 +450,7 @@ const state = {
   runTaskText: "",
   runCaptureInstalled: false,
   docked: false,
+  dockMode: "overview",
   dockTabActive: false,
   dockOpenedPanel: false,
   dockPendingOpen: false,
@@ -458,6 +459,9 @@ const state = {
   dockPanel: null,
   dockHost: null,
   dockTab: null,
+  sidebarRegistered: false,
+  sidebarContainer: null,
+  sidebarActive: false,
   dom: {},
 };
 
@@ -599,6 +603,14 @@ function buildUi() {
               </div>
             </div></div></details>
 <details class="ccb-settings-section"><summary>Workflow behavior<span>Canvas actions and execution</span></summary><div class="ccb-section-fields"><div class="ccb-field">
+              <label>Chat panel position</label>
+              <select id="ccb-dock-mode">
+                <option value="overview">Docked in Workflow Overview</option>
+                <option value="sidebar">Docked in left sidebar</option>
+                <option value="floating">Floating window</option>
+              </select>
+            </div>
+<div class="ccb-field">
               <label>Unload the LLM when I run a workflow</label>
               <div class="ccb-row">
                 <div class="ccb-field">
@@ -1019,9 +1031,19 @@ function refreshOptionalSettings() {
   void refreshKbStatus();
 }
 
+const SIDEBAR_TAB_ID = "comfyui-assistant";
+
+function getDockMode() {
+  const mode = String(state.config?.ui?.dock_mode || "overview").trim().toLowerCase();
+  return mode === "floating" || mode === "sidebar" ? mode : "overview";
+}
+
 function isAssistantOpen() {
   if (state.docked) {
     return Boolean(state.dockTabActive && state.dockPanel?.isConnected && state.dockHost?.isConnected);
+  }
+  if (state.sidebarRegistered && state.sidebarActive) {
+    return Boolean(state.sidebarContainer?.isConnected);
   }
   return Boolean(state.dom.panel?.classList.contains("ccb-open"));
 }
@@ -1150,6 +1172,7 @@ function parkDockedRoot() {
 }
 
 function syncOverviewDock() {
+  if ((state.config?.ui?.dock_mode || "overview") !== "overview") return;
   if (state.dockSyncing || !state.dom.root) return;
   state.dockSyncing = true;
   try {
@@ -1246,8 +1269,191 @@ function installOverviewDock() {
   state.dockObserver.observe(document.body, { childList: true, subtree: true });
 }
 
+function unmountOverviewDock() {
+  if (state.dockPanel?.classList) {
+    state.dockPanel.classList.remove("ccb-assistant-active");
+  }
+  state.dockTab?.remove?.();
+  state.dockHost?.remove?.();
+  state.docked = false;
+  state.dockTabActive = false;
+  state.dockOpenedPanel = false;
+  state.dockPendingOpen = false;
+  state.dockPanel = null;
+  state.dockHost = null;
+  state.dockTab = null;
+  const root = state.dom.root;
+  if (root) {
+    root.classList.remove("ccb-docked", "ccb-parked", "ccb-sidebar");
+    if (typeof document !== "undefined" && document.body && root.parentElement !== document.body) {
+      document.body.appendChild(root);
+    }
+  }
+}
+
+function unregisterSidebarDock() {
+  const manager = typeof app !== "undefined" ? app?.extensionManager : null;
+  const wasRegistered = state.sidebarRegistered;
+  state.sidebarActive = false;
+  state.sidebarContainer = null;
+  state.sidebarRegistered = false;
+  const root = state.dom.root;
+  if (root) {
+    root.classList.remove("ccb-docked", "ccb-parked", "ccb-sidebar");
+    if (typeof document !== "undefined" && document.body && root.parentElement !== document.body) {
+      document.body.appendChild(root);
+    }
+  }
+  if (wasRegistered && typeof manager?.unregisterSidebarTab === "function") {
+    manager.unregisterSidebarTab(SIDEBAR_TAB_ID);
+  }
+}
+
+function ensureSidebarTab() {
+  const manager = typeof app !== "undefined" ? app?.extensionManager : null;
+  if (!manager || typeof manager.registerSidebarTab !== "function") return false;
+  if (state.sidebarRegistered) return true;
+  manager.registerSidebarTab({
+    id: SIDEBAR_TAB_ID,
+    icon: "ccb-toolbar-icon",
+    title: "Assistant",
+    tooltip: "ComfyUI Assistant",
+    type: "custom",
+    render: (container) => {
+      const root = state.dom.root;
+      if (!root) return;
+      state.sidebarContainer = container;
+      state.sidebarActive = true;
+      container.classList?.add("ccb-sidebar-host");
+      container.appendChild(root);
+      root.classList.add("ccb-docked", "ccb-sidebar");
+      root.classList.remove("ccb-parked");
+      if (state.dom.panel) {
+        state.dom.panel.classList.remove("ccb-yield", "ccb-open");
+        state.dom.panel.style.left = "";
+        state.dom.panel.style.top = "";
+        state.dom.panel.style.right = "";
+        state.dom.panel.style.bottom = "";
+      }
+      updateToolbarButtonState();
+      onAssistantOpenEffects();
+      return () => {
+        if (!state.sidebarActive || state.sidebarContainer !== container) return;
+        state.sidebarActive = false;
+        state.sidebarContainer = null;
+        if (getDockMode() === "sidebar" && typeof document !== "undefined" && document.body && root.parentElement !== document.body) {
+          root.classList.add("ccb-parked");
+          document.body.appendChild(root);
+        }
+        clearTimeout(state.kbTimer);
+        updateToolbarButtonState();
+      };
+    },
+  });
+  state.sidebarRegistered = true;
+  return true;
+}
+
+function executeSidebarToggle() {
+  const manager = typeof app !== "undefined" ? app?.extensionManager : null;
+  if (typeof manager?.command?.execute === "function") {
+    manager.command.execute(`Workspace.ToggleSidebarTab.${SIDEBAR_TAB_ID}`);
+    return true;
+  }
+  if (typeof manager?.sidebarTab?.toggleSidebarTab === "function") {
+    manager.sidebarTab.toggleSidebarTab(SIDEBAR_TAB_ID);
+    return true;
+  }
+  return false;
+}
+
+function applyDockMode(mode, options = {}) {
+  const target = mode === "floating" || mode === "sidebar" ? mode : "overview";
+  const wasOpen = !options.silent && isAssistantOpen();
+  const root = state.dom.root;
+  const panel = state.dom.panel;
+  state.dockMode = target;
+
+  if (target === "floating") {
+    unregisterSidebarDock();
+    unmountOverviewDock();
+    root?.classList.remove("ccb-parked", "ccb-docked", "ccb-sidebar");
+    if (panel) {
+      restorePosition(panel, "ccb-panel-pos", { right: "16px", top: "60px" });
+      panel.classList.toggle("ccb-open", wasOpen);
+    }
+    updateToolbarButtonState();
+    if (wasOpen) onAssistantOpenEffects();
+    return;
+  }
+
+  if (target === "sidebar") {
+    unmountOverviewDock();
+    if (ensureSidebarTab()) {
+      if (panel) panel.classList.remove("ccb-open", "ccb-yield");
+      if (root && !state.sidebarActive) {
+        root.classList.remove("ccb-docked", "ccb-sidebar");
+        root.classList.add("ccb-parked");
+      }
+      updateToolbarButtonState();
+      if (wasOpen && !state.sidebarActive) executeSidebarToggle();
+      return;
+    }
+    // Fall back to floating if the host ComfyUI frontend lacks Sidebar Tabs API.
+    root?.classList.remove("ccb-parked", "ccb-docked", "ccb-sidebar");
+    if (panel) {
+      restorePosition(panel, "ccb-panel-pos", { right: "16px", top: "60px" });
+      panel.classList.toggle("ccb-open", wasOpen);
+    }
+    updateToolbarButtonState();
+    if (wasOpen) onAssistantOpenEffects();
+    return;
+  }
+
+  // target === "overview"
+  unregisterSidebarDock();
+  panel?.classList.remove("ccb-open");
+  installOverviewDock();
+  updateToolbarButtonState();
+  if (wasOpen) togglePanel(true);
+}
+
 function togglePanel(open) {
   const { panel, root } = state.dom;
+  const dockMode = state.config?.ui?.dock_mode || "overview";
+  if (dockMode === "floating") {
+    state.dockPendingOpen = false;
+    state.dockOpenedPanel = false;
+    if (open) {
+      root?.classList.remove("ccb-parked", "ccb-docked", "ccb-sidebar");
+      panel?.classList.add("ccb-open");
+      updateToolbarButtonState();
+      onAssistantOpenEffects();
+    } else {
+      panel?.classList.remove("ccb-open");
+      clearTimeout(state.kbTimer);
+      updateToolbarButtonState();
+    }
+    return;
+  }
+  if (dockMode === "sidebar") {
+    state.dockPendingOpen = false;
+    state.dockOpenedPanel = false;
+    if (Boolean(open) !== isAssistantOpen() && executeSidebarToggle()) {
+      return;
+    }
+    if (open) {
+      root?.classList.remove("ccb-parked", "ccb-docked", "ccb-sidebar");
+      panel?.classList.add("ccb-open");
+      updateToolbarButtonState();
+      onAssistantOpenEffects();
+    } else {
+      panel?.classList.remove("ccb-open");
+      clearTimeout(state.kbTimer);
+      updateToolbarButtonState();
+    }
+    return;
+  }
   if (open) {
     syncOverviewDock();
     if (state.docked) {
@@ -1294,7 +1500,7 @@ function toggleAssistant() {
 function makeDraggable(element, handle) {
   let moved = false;
   handle.addEventListener("pointerdown", (event) => {
-    if (state.docked) return;
+    if (state.docked || state.sidebarActive) return;
     const clickedButton = event.target.closest("button");
     if (event.button !== 0 || (handle !== element && clickedButton)) return;
     moved = false;
@@ -3235,6 +3441,7 @@ async function loadConfig() {
   state.config = payload.config || {};
   state.configLoaded = true;
   populateSettings();
+  applyDockMode(getDockMode(), { silent: true });
   if (state.settingsDiscoveryPending) {
     state.settingsDiscoveryPending = false;
     refreshOptionalSettings();
@@ -3263,6 +3470,8 @@ function populateSettings() {
   setValue("#ccb-native-tools", String(config.use_native_tools !== false));
   setValue("#ccb-thinking-enabled", String(config.thinking?.enabled !== false));
   populateThinkingLevelMenu();
+  const dockMode = String(config.ui?.dock_mode || "overview").trim().toLowerCase();
+  setValue("#ccb-dock-mode", dockMode === "floating" || dockMode === "sidebar" ? dockMode : "overview");
   setValue("#ccb-unload-on-execute", String(config.unload?.on_execute !== false));
   setValue("#ccb-console-enabled", String(config.console?.enabled !== false));
   setValue("#ccb-images-output", String(images.always_output === true));
@@ -3371,6 +3580,9 @@ function collectSettings() {
     },
     unload: {
       on_execute: get("#ccb-unload-on-execute") === "true",
+    },
+    ui: {
+      dock_mode: get("#ccb-dock-mode") || "overview",
     },
     console: {
       enabled: get("#ccb-console-enabled") === "true",
@@ -3508,7 +3720,11 @@ async function saveSettings() {
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
     state.config = payload.config;
+    const nextDockMode = getDockMode();
     populateSettings();
+    if (nextDockMode !== state.dockMode) {
+      applyDockMode(nextDockMode);
+    }
     setStatus("Saved.");
   } catch (error) {
     setStatus(`Save failed: ${error.message}`);
@@ -4331,7 +4547,7 @@ function setupCanvasCoexistence() {
     return Boolean(target.closest('.p-dialog, .p-dialog-mask, .comfy-modal, [role="dialog"]'));
   };
   document.addEventListener("focusin", (event) => {
-    if (state.docked) {
+    if (state.docked || state.sidebarActive) {
       state.dom.panel?.classList.remove("ccb-yield");
       return;
     }
@@ -5174,7 +5390,6 @@ function setupAssistant() {
     // placeholder, not a user-cleared conversation that may be saved.
     state.historyLoading = true;
     startSessionWatcher();
-    installOverviewDock();
     setupCanvasCoexistence();
     void initializeAssistantData();
 }
@@ -5198,6 +5413,7 @@ async function initializeAssistantData() {
   } catch (error) {
     debugLog("ui", "initialization_failed", { section: "configuration", error: String(error?.message || error) });
     setStatus(`Initialization failed: ${error.message}`);
+    applyDockMode("overview", { silent: true });
   }
   const tasks = [
     ["history", loadHistory],

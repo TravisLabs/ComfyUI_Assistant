@@ -150,6 +150,9 @@ DEFAULTS: dict[str, Any] = {
         "ask_approval": True,
         "recall_limit": 0,
     },
+    "ui": {
+        "dock_mode": "overview",
+    },
     "debug": {
         "enabled": False,
     },
@@ -193,6 +196,15 @@ def _normalize_thinking(config: dict[str, Any]) -> None:
         thinking["enabled"] = True
 
 
+def _normalize_ui(config: dict[str, Any]) -> None:
+    ui = config.get("ui")
+    if not isinstance(ui, dict):
+        config["ui"] = {"dock_mode": "overview"}
+        return
+    mode = str(ui.get("dock_mode") or "overview").strip().lower()
+    ui["dock_mode"] = mode if mode in {"overview", "floating", "sidebar"} else "overview"
+
+
 class ConfigStore:
     def __init__(self, path: str = CONFIG_PATH, history_path: str = HISTORY_PATH):
         self._path = path
@@ -206,6 +218,7 @@ class ConfigStore:
         if isinstance(stored, dict):
             _merge_config(config, stored, DEFAULTS)
         _normalize_thinking(config)
+        _normalize_ui(config)
         return config
 
     def snapshot(self, include_secrets: bool = False) -> dict[str, Any]:
@@ -231,6 +244,7 @@ class ConfigStore:
             config = deepcopy(self._config)
             _merge_config(config, values, DEFAULTS)
             _normalize_thinking(config)
+            _normalize_ui(config)
             _write_json(self._path, config)
             self._config = config
             return self.snapshot(include_secrets=False)
