@@ -116,6 +116,17 @@ class ConfigStoreTest(unittest.TestCase):
             json.dump({"ui": None}, handle)
         self.assertEqual(ConfigStore(self.path).resolved()["ui"], {"dock_mode": "overview"})
 
+    def test_session_sticky_defaults_and_normalizes(self):
+        self.assertIs(self.store.resolved()["session"]["sticky"], False)
+        snapshot = self.store.update({"session": {"sticky": True}})
+        self.assertIs(snapshot["session"]["sticky"], True)
+        self.assertIs(ConfigStore(self.path).resolved()["session"]["sticky"], True)
+        self.store.update({"session": {"sticky": "true"}})
+        self.assertIs(self.store.resolved()["session"]["sticky"], False)
+        with open(self.path, "w", encoding="utf-8") as handle:
+            json.dump({"session": None}, handle)
+        self.assertEqual(ConfigStore(self.path).resolved()["session"], {"sticky": False})
+
     def test_update_does_not_keep_caller_owned_values(self):
         values = {"kb": {"embed": {"model": "original"}}}
         self.store.update(values)

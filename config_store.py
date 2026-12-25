@@ -153,6 +153,9 @@ DEFAULTS: dict[str, Any] = {
     "ui": {
         "dock_mode": "overview",
     },
+    "session": {
+        "sticky": False,
+    },
     "debug": {
         "enabled": False,
     },
@@ -205,6 +208,14 @@ def _normalize_ui(config: dict[str, Any]) -> None:
     ui["dock_mode"] = mode if mode in {"overview", "floating", "sidebar"} else "overview"
 
 
+def _normalize_session(config: dict[str, Any]) -> None:
+    session = config.get("session")
+    if not isinstance(session, dict):
+        config["session"] = {"sticky": False}
+        return
+    session["sticky"] = session.get("sticky") is True
+
+
 class ConfigStore:
     def __init__(self, path: str = CONFIG_PATH, history_path: str = HISTORY_PATH):
         self._path = path
@@ -219,6 +230,7 @@ class ConfigStore:
             _merge_config(config, stored, DEFAULTS)
         _normalize_thinking(config)
         _normalize_ui(config)
+        _normalize_session(config)
         return config
 
     def snapshot(self, include_secrets: bool = False) -> dict[str, Any]:
@@ -245,6 +257,7 @@ class ConfigStore:
             _merge_config(config, values, DEFAULTS)
             _normalize_thinking(config)
             _normalize_ui(config)
+            _normalize_session(config)
             _write_json(self._path, config)
             self._config = config
             return self.snapshot(include_secrets=False)
