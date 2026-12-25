@@ -1,20 +1,24 @@
-:root {
-  --ccb-bg: #1e1e1e;
-  --ccb-bg-alt: #252526;
-  --ccb-panel: #2a2a2a;
-  --ccb-border: #3c3c3c;
-  --ccb-text: #e6e6e6;
-  --ccb-muted: #9a9a9a;
-  --ccb-accent: #4f8cff;
-  --ccb-accent-2: #7a5cff;
-  --ccb-user: #2f4f8f;
-  --ccb-danger: #d9544f;
+:root,
+#ccb-root {
+  --ccb-bg: var(--background, var(--comfy-input-bg, #1e1e1e));
+  --ccb-bg-alt: var(--secondary, var(--comfy-menu-secondary-bg, #252526));
+  --ccb-panel: var(--card, var(--popover, var(--comfy-menu-bg, #2a2a2a)));
+  --ccb-border: var(--border, var(--border-color, #3c3c3c));
+  --ccb-text: var(--foreground, var(--input-text, #e6e6e6));
+  --ccb-muted: var(--muted-foreground, var(--descrip-text, #9a9a9a));
+  --ccb-hover: var(--accent, color-mix(in srgb, var(--ccb-text) 8%, transparent));
+  --ccb-accent: var(--primary, var(--ring, #4f8cff));
+  --ccb-accent-2: color-mix(in srgb, var(--ccb-accent) 75%, var(--ccb-text));
+  --ccb-primary-fg: var(--primary-foreground, #fff);
+  --ccb-user: color-mix(in srgb, var(--ccb-accent) 18%, var(--ccb-bg-alt));
+  --ccb-danger: var(--destructive, var(--error-text, #d9544f));
+  --ccb-danger-fg: var(--destructive-foreground, #fff);
+  --ccb-shadow: var(--shadow-color, rgba(0, 0, 0, 0.45));
 }
 
 #ccb-root,
 #ccb-root * {
   box-sizing: border-box;
-  font-family: system-ui, "Segoe UI", Roboto, sans-serif;
 }
 
 #ccb-root {
@@ -23,6 +27,7 @@
   pointer-events: none;
   z-index: 10000;
   color: var(--ccb-text);
+  font-family: inherit;
 }
 
 .ccb-toolbar-icon {
@@ -127,6 +132,7 @@
   min-width: 0;
   min-height: 0;
   display: flex;
+  background: transparent;
   border: none;
   border-radius: 0;
   box-shadow: none;
@@ -166,7 +172,7 @@
   background: var(--ccb-panel);
   border: 1px solid var(--ccb-border);
   border-radius: 12px;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 16px 48px var(--ccb-shadow);
   overflow: hidden;
 }
 
@@ -215,7 +221,7 @@
 
 #ccb-root .ccb-tab:hover,
 #ccb-root .ccb-icon-btn:hover {
-  background: var(--ccb-bg);
+  background: var(--ccb-hover);
   color: var(--ccb-text);
 }
 
@@ -265,6 +271,8 @@
 #ccb-root .ccb-msg.ccb-user {
   align-self: flex-end;
   background: var(--ccb-user);
+  border: 1px solid color-mix(in srgb, var(--ccb-accent) 30%, var(--ccb-border));
+  color: var(--ccb-text);
 }
 
 #ccb-root .ccb-msg.ccb-assistant {
@@ -278,7 +286,7 @@
   max-width: 88%;
   border: 1px dashed var(--ccb-border);
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--muted, color-mix(in srgb, var(--ccb-text) 4%, transparent));
   font-size: 12px;
   color: var(--ccb-muted);
 }
@@ -323,7 +331,7 @@
 
 #ccb-root .ccb-msg.ccb-steer {
   align-self: flex-end;
-  background: rgba(79, 140, 255, 0.14);
+  background: color-mix(in srgb, var(--ccb-accent) 14%, transparent);
   border: 1px dashed var(--ccb-accent);
   color: var(--ccb-text);
   font-style: italic;
@@ -331,9 +339,9 @@
 
 #ccb-root .ccb-msg.ccb-error {
   align-self: flex-start;
-  background: rgba(217, 84, 79, 0.16);
+  background: color-mix(in srgb, var(--ccb-danger) 14%, transparent);
   border: 1px solid var(--ccb-danger);
-  color: #ffbcb9;
+  color: color-mix(in srgb, var(--ccb-danger) 75%, var(--ccb-text));
 }
 
 #ccb-root .ccb-test-row {
@@ -353,7 +361,7 @@
 
 #ccb-root .ccb-test-fail {
   border-color: var(--ccb-danger);
-  color: #ffbcb9;
+  color: color-mix(in srgb, var(--ccb-danger) 75%, var(--ccb-text));
 }
 
 #ccb-root .ccb-test-skip {
@@ -370,9 +378,9 @@
   max-width: 92%;
   padding: 6px 9px;
   border-radius: 8px;
-  background: rgba(79, 140, 255, 0.1);
-  border: 1px solid rgba(79, 140, 255, 0.35);
-  color: #bcd3ff;
+  background: color-mix(in srgb, var(--ccb-accent) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ccb-accent) 35%, transparent);
+  color: color-mix(in srgb, var(--ccb-accent) 70%, var(--ccb-text));
   font-family: ui-monospace, Menlo, Consolas, monospace;
   font-size: 11px;
   white-space: pre-wrap;
@@ -417,13 +425,13 @@
 #ccb-root .ccb-btn.ccb-primary {
   background: var(--ccb-accent);
   border-color: var(--ccb-accent);
-  color: #fff;
+  color: var(--ccb-primary-fg);
 }
 
 #ccb-root .ccb-btn.ccb-danger {
   background: var(--ccb-danger);
   border-color: var(--ccb-danger);
-  color: #fff;
+  color: var(--ccb-danger-fg);
 }
 
 #ccb-root .ccb-composer {
@@ -485,7 +493,7 @@
   border-radius: 8px;
   border: none;
   background: var(--ccb-accent);
-  color: #fff;
+  color: var(--ccb-primary-fg);
   font-size: 13px;
   cursor: pointer;
 }
@@ -497,6 +505,7 @@
 
 #ccb-root .ccb-send.ccb-cancel {
   background: var(--ccb-danger);
+  color: var(--ccb-danger-fg);
 }
 
 #ccb-root .ccb-kb-status {
