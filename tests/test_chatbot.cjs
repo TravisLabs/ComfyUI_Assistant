@@ -1804,3 +1804,193 @@ test("applyDockMode switches between overview, floating, and sidebar modes prese
   assert.equal(state.dockTabActive, true);
   assert.equal(root.parentElement.id, "ccb-dock-host");
 });
+
+test("sticky sessions isolate concurrent workflow chats and preserve live containers", async () => {
+  const makeContainer = (key = "") => {
+    const node = {
+      dataset: { workflowKey: key },
+      children: [],
+      innerHTML: "",
+      scrollTop: 0,
+      scrollHeight: 0,
+      parentNode: null,
+      appendChild(child) { this.children.push(child); },
+      replaceChild(next, prev) {
+        const idx = this.children.indexOf(prev);
+        if (idx !== -1) this.children[idx] = next;
+        next.parentNode = this;
+        prev.parentNode = null;
+      },
+    };
+    return node;
+  };
+  const chatView = makeContainer();
+  const initialMessagesEl = makeContainer("a");
+  chatView.appendChild(initialMessagesEl);
+  initialMessagesEl.parentNode = chatView;
+  const sendClasses = new Set();
+  const send = {
+    textContent: "Send",
+    classList: {
+      toggle(name, on) { if (on) sendClasses.add(name); else sendClasses.delete(name); },
+      contains(name) { return sendClasses.has(name); },
+    },
+  };
+  const input = { value: "draft A", style: { height: "" } };
+  const state = {
+    config: { session: { sticky: true } },
+    sessionKey: "a",
+    workflowSessions: new Map(),
+    sessionDrafts: new Map(),
+    messages: [{ role: "user", content: "from A" }],
+    attachments: [],
+    busy: true,
+    requestActive: true,
+    abortController: new AbortController(),
+    historyLoading: false,
+    historyLoadFailed: false,
+    dom: { messages: initialMessagesEl, input, send },
+  };
+  let active = "b";
+  const loadedKeys = [];
+  const c = load([
+    "isStickySessionsEnabled", "createWorkflowSession", "captureCurrentSessionIntoMap",
+    "ensureWorkflowSession", "activeSession", "mountSessionMessagesEl", "syncStateFromSession",
+    "switchSession", "onWorkflowMaybeChanged", "setBusy", "scrollMessages", "loadHistory", "renderHistory",
+  ], {
+    state,
+    resolveWorkflowKey: () => active,
+    el: (_tag, props = {}) => {
+      const node = makeContainer();
+      if (props.class) node.className = props.class;
+      return node;
+    },
+    debugLog() {},
+    hashKey: (x) => x,
+    renderAttachments() {},
+    updateContextStatus() {},
+    updateCompactionButton() {},
+    appendNotice: (text, target) => {
+      const msg = { textContent: text };
+      (target?.messagesEl || state.dom.messages).appendChild(msg);
+      return msg;
+    },
+    appendBubble: (role, text, target) => {
+      const msg = { role, textContent: text };
+      (target?.messagesEl || state.dom.messages).appendChild(msg);
+      return msg;
+    },
+    showThinking: () => false,
+    assistantFetchApi: async (url) => {
+      const key = new URLSearchParams(url.split("?")[1]).get("key");
+      loadedKeys.push(key);
+      return {
+        ok: true,
+        json: async () => ({ history: key === "b" ? [{ role: "user", content: "from B" }] : [] }),
+      };
+    },
+  });
+
+  // Switch from busy A to B immediately without aborting A.
+  await c.switchSession("b");
+  assert.equal(state.sessionKey, "b");
+  assert.equal(state.busy, false);
+  assert.equal(send.textContent, "Send");
+  assert.equal(input.value, "");
+  assert.deepEqual(loadedKeys, ["b"]);
+  assert.equal(state.messages[0].content, "from B");
+  assert.notEqual(state.dom.messages, initialMessagesEl);
+  assert.equal(chatView.children[0], state.dom.messages);
+  assert.equal(state.workflowSessions.get("a").busy, true);
+  assert.equal(state.workflowSessions.get("a").abortController.signal.aborted, false);
+  assert.equal(state.workflowSessions.get("a").messages[0].content, "from A");
+  assert.equal(state.workflowSessions.get("a").messagesEl, initialMessagesEl);
+
+  // Return to A: live container, messages, draft, and Cancel button restore without reloading.
+  input.value = "draft B";
+  active = "a";
+  await c.switchSession("a");
+  assert.equal(state.sessionKey, "a");
+  assert.equal(state.busy, true);
+  assert.equal(send.textContent, "Cancel");
+  assert.equal(input.value, "draft A");
+  assert.equal(state.messages[0].content, "from A");
+  assert.equal(state.dom.messages, initialMessagesEl);
+  assert.deepEqual(loadedKeys, ["b"]);
+  assert.equal(state.workflowSessions.get("b").draftText, "draft B");
+});
+
+test("sticky canvas tools pause on another tab and resume on return without erroring", async () => {
+  const notices = [];
+  const state = {
+    config: { session: { sticky: true } },
+    sessionKey: "b",
+    dom: { messages: { appendChild(n) { notices.push(n); } } },
+  };
+  let active = "b";
+  let reads = 0;
+  const sessionA = {
+    key: "a",
+    runWorkflowKey: "a",
+    abortController: new AbortController(),
+    messagesEl: { appendChild(n) { notices.push(n); } },
+  };
+  const c = load([
+    "isStickySessionsEnabled", "notifyWorkflowWaiters", "waitForRunWorkflow",
+    "assertRunWorkflow", "executeTool",
+  ], {
+    state,
+    _workflowWaiters: new Set(),
+    resolveWorkflowKey: () => active,
+    nodeDetails: (id) => { reads += 1; return { id, type: "KSampler" }; },
+    appendNotice: (text, target) => {
+      const n = { textContent: text };
+      (target?.messagesEl || state.dom.messages).appendChild(n);
+      return n;
+    },
+  });
+
+  // Start tool while looking at tab B: must pause instead of throwing.
+  const toolPromise = c.executeTool("get_node_details", { id: 12 }, sessionA);
+  await new Promise(setImmediate);
+  assert.equal(reads, 0);
+  assert.match(notices[0].textContent, /Paused.*get_node_details/);
+
+  // Switch back to tab A: waiter wakes up and executes cleanly on A.
+  active = "a";
+  c.notifyWorkflowWaiters();
+  const result = await toolPromise;
+  assert.deepEqual(result, { id: 12, type: "KSampler" });
+  assert.equal(reads, 1);
+  assert.match(notices[0].textContent, /Resumed \(get_node_details\)/);
+
+  // Cancellation while paused rejects with AbortError instead of touching another canvas.
+  active = "b";
+  const cancelledSession = {
+    key: "a",
+    runWorkflowKey: "a",
+    abortController: new AbortController(),
+    messagesEl: { appendChild(n) { notices.push(n); } },
+  };
+  const cancelPromise = c.executeTool("get_node_details", { id: 99 }, cancelledSession);
+  await new Promise(setImmediate);
+  cancelledSession.abortController.abort();
+  await assert.rejects(cancelPromise, { name: "AbortError" });
+  assert.equal(reads, 1);
+});
+
+test("unloadLlm skips when a background sticky session is active", async () => {
+  const sessionA = { key: "a", busy: true, requestActive: true };
+  const state = {
+    busy: false,
+    requestActive: false,
+    workflowTestRunning: false,
+    llmUnloading: false,
+    compactionInProgress: false,
+    workflowSessions: new Map([["a", sessionA]]),
+  };
+  const c = load(["hasActiveSessionRequest", "unloadLlm"], { state, appendNotice: () => {} });
+  assert.equal(c.hasActiveSessionRequest(), true);
+  assert.equal((await c.unloadLlm(true)).skipped, true);
+});
+

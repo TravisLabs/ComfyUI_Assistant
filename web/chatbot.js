@@ -426,6 +426,7 @@ const state = {
   visionSupported: null,
   lastOutputs: [],
   sessionKey: null,
+  workflowSessions: new Map(),
   runId: 0,
   botHighlightedIds: [],
   runAddedNodeIds: [],
@@ -602,12 +603,19 @@ function buildUi() {
                 <button class="ccb-btn" id="ccb-system-prompt-reset">Reset to default</button>
               </div>
             </div></div></details>
-<details class="ccb-settings-section"><summary>Workflow behavior<span>Canvas actions and execution</span></summary><div class="ccb-section-fields"><div class="ccb-field">
+<details class="ccb-settings-section"><summary>Workflow behavior<span>Canvas actions and execution</span></summary><div class="ccb-section-fields">            <div class="ccb-field">
               <label>Chat panel position</label>
               <select id="ccb-dock-mode">
                 <option value="overview">Docked in Workflow Overview</option>
                 <option value="sidebar">Docked in left sidebar</option>
                 <option value="floating">Floating window</option>
+              </select>
+            </div>
+<div class="ccb-field">
+              <label>Sticky chat session per workflow</label>
+              <select id="ccb-session-sticky">
+                <option value="false">Disabled (stay on running chat)</option>
+                <option value="true">Enabled (separate session per workflow)</option>
               </select>
             </div>
 <div class="ccb-field">
@@ -894,8 +902,9 @@ function wireUi() {
   }
 
   send.addEventListener("click", () => {
-    if (state.workflowTestRunning) cancelWorkflowTests();
-    else if (state.busy) cancelAgent();
+    const active = activeSession();
+    if (active.workflowTestRunning || state.workflowTestRunning) cancelWorkflowTests();
+    else if (active.busy) cancelAgent(active);
     else submitInput();
   });
   root.querySelector("#ccb-new").addEventListener("click", () => startNewChat());
@@ -903,7 +912,8 @@ function wireUi() {
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      if (state.busy) injectInstruction(input.value);
+      const active = activeSession();
+      if (active.busy) injectInstruction(input.value, active);
       else submitInput();
     }
   });
@@ -1666,9 +1676,9 @@ async function searchInstalledNodes(query, limit = 25) {
   return { count: results.length, results };
 }
 
-function withGraphChange(mutate) {
-  if (state.runWorkflowKey) assertRunWorkflow();
-  if (state.runGraphSnapshot != null && graphContentStamp() !== state.runGraphSnapshot) {
+function withGraphChange(mutate, target = state) {
+  if (target.runWorkflowKey) assertRunWorkflow(target);
+  if (target.runGraphSnapshot != null && graphContentStamp() !== target.runGraphSnapshot) {
     throw new Error("Workflow content changed while planning. Read get_workflow_summary again before editing.");
   }
   const graph = app.graph;
@@ -1681,7 +1691,7 @@ function withGraphChange(mutate) {
     if (tracker?.afterChange) tracker.afterChange();
     else graph.afterChange?.();
     graph.setDirtyCanvas(true, true);
-    if (state.runGraphSnapshot != null) state.runGraphSnapshot = graphContentStamp();
+    if (target.runGraphSnapshot != null) target.runGraphSnapshot = graphContentStamp();
   }
 }
 
@@ -1720,8 +1730,8 @@ function findFreePosition(size) {
   return [startX, startY];
 }
 
-function addNode(type, x, y, title, near, wrap = true) {
-  if (!state.verifiedNodeTypes?.has(type)) {
+function addNode(type, x, y, title, near, wrap = true, target = state) {
+  if (!target.verifiedNodeTypes?.has(type)) {
     return { error: `Inspect get_node_docs for exact node type "${type}" before adding it.`, requires_node_docs: type };
   }
   const node = globalThis.LiteGraph.createNode(type);
@@ -1735,59 +1745,70 @@ function addNode(type, x, y, title, near, wrap = true) {
   else pos = findFreePosition(node.size);
   if (!pos || nodePositionBlocked(pos, node.size)) pos = findFreePosition(node.size);
   node.pos = pos;
-  if (wrap) withGraphChange(() => app.graph.add(node));
+  if (wrap) withGraphChange(() => app.graph.add(node), target);
   else app.graph.add(node);
   if (title) node.title = title;
-  state.runMutatedGraph = true;
-  const nodeOwner = state.runWorkflowKey || state.sessionKey;
-  if (state.runNodeOwner !== nodeOwner) state.runAddedNodeIds = [];
-  state.runNodeOwner = nodeOwner;
-  state.runAddedNodeIds.push(node.id);
+  target.runMutatedGraph = true;
+  const nodeOwner = target.runWorkflowKey || target.key || state.sessionKey;
+  if (target.runNodeOwner !== nodeOwner) target.runAddedNodeIds = [];
+  target.runNodeOwner = nodeOwner;
+  target.runAddedNodeIds.push(node.id);
+  if (target !== state && target.key === state.sessionKey) {
+    state.runMutatedGraph = target.runMutatedGraph;
+    state.runNodeOwner = target.runNodeOwner;
+    state.runAddedNodeIds = target.runAddedNodeIds;
+  }
   return { ok: true, id: node.id, type: node.type, title: node.title, pos: [node.pos[0], node.pos[1]] };
 }
 
-function removeNodeCore(id) {
+function removeNodeCore(id, target = state) {
   const node = app.graph.getNodeById(Number(id));
   if (!node) return { error: `No node with id ${id}` };
   const info = nodeSummary(node);
   app.graph.remove(node);
-  state.runMutatedGraph = true;
+  target.runMutatedGraph = true;
+  if (target !== state && target.key === state.sessionKey) state.runMutatedGraph = true;
   return { ok: true, removed: info };
 }
 
-async function removeNode(id) {
+async function removeNode(id, target = state) {
   const node = app.graph.getNodeById(Number(id));
   if (!node) return { error: `No node with id ${id}` };
-  const confirmed = await confirmDialog(`Remove "${node.title || node.type}" (id ${node.id}) from the workflow?`);
+  const confirmed = await confirmDialog(`Remove "${node.title || node.type}" (id ${node.id}) from the workflow?`, "", "Confirm", target);
   if (!confirmed) return { cancelled: true, message: "User declined to remove the node." };
+  if (target.runWorkflowKey && typeof waitForRunWorkflow === "function" && typeof isStickySessionsEnabled === "function" && isStickySessionsEnabled()) {
+    await waitForRunWorkflow(target.runWorkflowKey, target.abortController?.signal, target, "remove_node");
+  }
   let result;
   withGraphChange(() => {
-    result = removeNodeCore(id);
-  });
+    result = removeNodeCore(id, target);
+  }, target);
   return result;
 }
 
-function connectNodes(sourceId, sourceSlot, targetId, targetSlot, wrap = true) {
+function connectNodes(sourceId, sourceSlot, targetId, targetSlot, wrap = true, target = state) {
   const source = app.graph.getNodeById(Number(sourceId));
-  const target = app.graph.getNodeById(Number(targetId));
-  if (!source || !target) return { error: "Source or target node not found." };
+  const targetNode = app.graph.getNodeById(Number(targetId));
+  if (!source || !targetNode) return { error: "Source or target node not found." };
   if (!source.outputs?.[sourceSlot]) return { error: `Source ${sourceId} has no output slot ${sourceSlot}.` };
-  if (!target.inputs?.[targetSlot]) return { error: `Target ${targetId} has no input slot ${targetSlot}.` };
-  const link = () => source.connect(Number(sourceSlot), target, Number(targetSlot));
+  if (!targetNode.inputs?.[targetSlot]) return { error: `Target ${targetId} has no input slot ${targetSlot}.` };
+  const link = () => source.connect(Number(sourceSlot), targetNode, Number(targetSlot));
   let connection;
-  if (wrap) withGraphChange(() => { connection = link(); });
+  if (wrap) withGraphChange(() => { connection = link(); }, target);
   else connection = link();
   if (!connection) return { error: "Connection rejected by the graph. Check the nodes' input/output types and slot indices." };
-  state.runMutatedGraph = true;
+  target.runMutatedGraph = true;
+  if (target !== state && target.key === state.sessionKey) state.runMutatedGraph = true;
   return { ok: true };
 }
 
-function disconnectLink(linkId, wrap = true) {
+function disconnectLink(linkId, wrap = true, target = state) {
   const link = (app.graph.links || {})[linkId];
   if (!link) return { error: `No link with id ${linkId}` };
-  if (wrap) withGraphChange(() => app.graph.removeLink(linkId));
+  if (wrap) withGraphChange(() => app.graph.removeLink(linkId), target);
   else app.graph.removeLink(linkId);
-  state.runMutatedGraph = true;
+  target.runMutatedGraph = true;
+  if (target !== state && target.key === state.sessionKey) state.runMutatedGraph = true;
   return { ok: true };
 }
 
@@ -1813,7 +1834,7 @@ function widgetValueError(value) {
   return "";
 }
 
-function setWidgetValue(id, name, value, wrap = true) {
+function setWidgetValue(id, name, value, wrap = true, target = state) {
   const node = app.graph.getNodeById(Number(id));
   if (!node) return { error: `No node with id ${id}` };
   const widget = (node.widgets || []).find((item) => item.name === name);
@@ -1828,28 +1849,28 @@ function setWidgetValue(id, name, value, wrap = true) {
       widget.callback(value, app.canvas, node, [0, 0], null);
     }
   };
-  if (wrap) withGraphChange(apply);
+  if (wrap) withGraphChange(apply, target);
   else apply();
   return { ok: true, name, value };
 }
 
-function moveNode(id, x, y, wrap = true) {
+function moveNode(id, x, y, wrap = true, target = state) {
   const node = app.graph.getNodeById(Number(id));
   if (!node) return { error: `No node with id ${id}` };
   const apply = () => {
     node.pos = [Number(x), Number(y)];
   };
-  if (wrap) withGraphChange(apply);
+  if (wrap) withGraphChange(apply, target);
   else apply();
   return { ok: true, id, pos: [node.pos[0], node.pos[1]] };
 }
 
-async function applyWorkflowEdits(operations) {
+async function applyWorkflowEdits(operations, target = state) {
   if (!Array.isArray(operations) || !operations.length) {
     return { error: "Provide a non-empty operations array." };
   }
   const unverified = [...new Set(operations.filter(op => op?.op === "add_node").map(op => op.type))]
-    .filter(type => !state.verifiedNodeTypes?.has(type));
+    .filter(type => !target.verifiedNodeTypes?.has(type));
   if (unverified.length) {
     return { error: "Inspect get_node_docs for these exact types before applying this batch.", requires_node_docs: unverified, applied: 0 };
   }
@@ -1859,8 +1880,11 @@ async function applyWorkflowEdits(operations) {
       const node = app.graph.getNodeById(Number(operation.id));
       return node ? `"${node.title || node.type}" (id ${node.id})` : `id ${operation.id}`;
     });
-    const confirmed = await confirmDialog(`Apply this edit? It removes ${targets.length} node(s): ${targets.join(", ")}`);
+    const confirmed = await confirmDialog(`Apply this edit? It removes ${targets.length} node(s): ${targets.join(", ")}`, "", "Confirm", target);
     if (!confirmed) return { cancelled: true, message: "User declined the edit." };
+    if (target.runWorkflowKey && typeof waitForRunWorkflow === "function" && typeof isStickySessionsEnabled === "function" && isStickySessionsEnabled()) {
+      await waitForRunWorkflow(target.runWorkflowKey, target.abortController?.signal, target, "apply_workflow_edits");
+    }
   }
   const results = [];
   const errors = [];
@@ -1873,13 +1897,13 @@ async function applyWorkflowEdits(operations) {
       let result;
       try {
         if (kind === "add_node") {
-          result = addNode(operation.type, operation.x, operation.y, operation.title, operation.near, false);
+          result = addNode(operation.type, operation.x, operation.y, operation.title, operation.near, false, target);
           if (result?.ok && operation.ref) refs.set(String(operation.ref), result.id);
-        } else if (kind === "remove_node") result = removeNodeCore(resolve(operation.id));
-        else if (kind === "connect") result = connectNodes(resolve(operation.source_id), operation.source_slot, resolve(operation.target_id), operation.target_slot, false);
-        else if (kind === "disconnect") result = disconnectLink(operation.link_id, false);
-        else if (kind === "set_widget") result = setWidgetValue(resolve(operation.id), operation.name, operation.value, false);
-        else if (kind === "move_node") result = moveNode(resolve(operation.id), operation.x, operation.y, false);
+        } else if (kind === "remove_node") result = removeNodeCore(resolve(operation.id), target);
+        else if (kind === "connect") result = connectNodes(resolve(operation.source_id), operation.source_slot, resolve(operation.target_id), operation.target_slot, false, target);
+        else if (kind === "disconnect") result = disconnectLink(operation.link_id, false, target);
+        else if (kind === "set_widget") result = setWidgetValue(resolve(operation.id), operation.name, operation.value, false, target);
+        else if (kind === "move_node") result = moveNode(resolve(operation.id), operation.x, operation.y, false, target);
         else result = { error: `Unknown op "${kind}".` };
       } catch (error) {
         result = { error: String(error?.message || error) };
@@ -1891,7 +1915,7 @@ async function applyWorkflowEdits(operations) {
       }
       results.push({ op: kind, ...result });
     }
-  });
+  }, target);
   return { ok: errors.length === 0, applied: results.filter((item) => item.ok).length, results, errors, added_ids: addedIds };
 }
 
@@ -1964,7 +1988,7 @@ function listPromptNodes() {
   return { count: results.length, nodes: results };
 }
 
-function setPrompt(text, target) {
+function setPrompt(text, target, session = state) {
   if (!text) return { error: "Missing prompt text." };
   const graph = app.graph;
   let node = null;
@@ -1997,7 +2021,7 @@ function setPrompt(text, target) {
     if (typeof widget.callback === "function") {
       widget.callback(text, app.canvas, node, [0, 0], null);
     }
-  });
+  }, session);
   return { ok: true, node_id: node.id, title: node.title || node.type, target: targetText || "auto" };
 }
 
@@ -2040,7 +2064,7 @@ function getSelection() {
   };
 }
 
-function highlightNodes(ids, center = true, add = false) {
+function highlightNodes(ids, center = true, add = false, target = state) {
   const graph = app.graph;
   const requested = Array.isArray(ids) ? ids : ids != null ? [ids] : [];
   const nodes = [];
@@ -2060,7 +2084,8 @@ function highlightNodes(ids, center = true, add = false) {
     canvas.centerOnNode?.(nodes[0]);
   }
   canvas.setDirty(true, true);
-  state.botHighlightedIds = nodes.map((node) => node.id);
+  target.botHighlightedIds = nodes.map((node) => node.id);
+  if (target !== state && target.key === state.sessionKey) state.botHighlightedIds = target.botHighlightedIds;
   return {
     ok: true,
     highlighted: nodes.map((node) => ({ id: node.id, type: node.type, title: node.title || node.type })),
@@ -2097,10 +2122,10 @@ function centerOnNodes(nodes) {
   }
 }
 
-function layoutWorkflow(scope = "added") {
+function layoutWorkflow(scope = "added", target = state) {
   const graph = app.graph;
   if (!graph || !graph.arrange) return { error: "Graph layout is unavailable." };
-  const addedIds = new Set(state.runAddedNodeIds.map(String));
+  const addedIds = new Set(target.runAddedNodeIds.map(String));
   const useAdded = scope !== "all" && addedIds.size > 0 && addedIds.size < (graph._nodes || []).length;
   const saved = new Map();
   if (useAdded) {
@@ -2127,16 +2152,23 @@ function layoutWorkflow(scope = "added") {
         for (const node of added) node.pos[0] += shift;
       }
     }
-  });
-  state.runArranged = true;
+  }, target);
+  target.runArranged = true;
+  if (target !== state && target.key === state.sessionKey) state.runArranged = true;
   centerOnNodes((graph._nodes || []).filter((node) => (useAdded ? addedIds.has(String(node.id)) : true)));
   debugLog("graph", "layout", { scope: useAdded ? "added" : "all", node_count: (graph._nodes || []).length });
   return { ok: true, scope: useAdded ? "added" : "all", node_count: (graph._nodes || []).length };
 }
 
-async function validateWorkflow() {
+async function validateWorkflow(target = state) {
   const defs = await getNodeDefs();
-  if (state.runWorkflowKey) assertRunWorkflow();
+  if (target.runWorkflowKey) {
+    if (typeof waitForRunWorkflow === "function" && typeof isStickySessionsEnabled === "function" && isStickySessionsEnabled()) {
+      await waitForRunWorkflow(target.runWorkflowKey, target.abortController?.signal, target, "validate_workflow");
+    } else {
+      assertRunWorkflow(target);
+    }
+  }
   const graph = app.graph;
   const unconnected = [];
   const dangling = [];
@@ -2435,6 +2467,8 @@ function renderAttachments() {
     const remove = el("button", { class: "ccb-thumb-remove", text: "\u00d7", title: "Remove" });
     remove.addEventListener("click", () => {
       state.attachments = state.attachments.filter((attachment) => attachment.id !== item.id);
+      const active = activeSession();
+      if (active !== state) active.attachments = state.attachments;
       renderAttachments();
     });
     chip.appendChild(remove);
@@ -2560,10 +2594,10 @@ async function searchDocs(query, limit = 6, source) {
   return { results: payload.results };
 }
 
-async function getNodeDocs(type, limit = 8) {
+async function getNodeDocs(type, limit = 8, target = state) {
   const parsedLimit = Math.floor(Number(limit));
   const resolvedLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 8;
-  const verified = state.verifiedNodeTypes ??= new Set();
+  const verified = target.verifiedNodeTypes ??= new Set();
   const response = await assistantFetchApi("/chatbot/docs/node", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -2594,48 +2628,54 @@ function suggestNodePack(repoUrl, name) {
   };
 }
 
-async function executeTool(name, args) {
+async function executeTool(name, args, target = state) {
   const canvasTools = ["get_workflow_summary", "get_node_details", "add_node", "remove_node", "connect_nodes", "disconnect_link", "set_widget_value", "move_node", "apply_workflow_edits", "list_prompt_nodes", "set_prompt", "get_selection", "highlight_nodes", "layout_workflow", "validate_workflow"];
-  if (state.runWorkflowKey && canvasTools.includes(name)) assertRunWorkflow();
+  if (target.runWorkflowKey && canvasTools.includes(name)) {
+    if (typeof waitForRunWorkflow === "function" && typeof isStickySessionsEnabled === "function" && isStickySessionsEnabled()) {
+      await waitForRunWorkflow(target.runWorkflowKey, target.abortController?.signal, target, name);
+    } else {
+      assertRunWorkflow(target);
+    }
+  }
   switch (name) {
     case "get_workflow_summary":
-      if (state.runGraphSnapshot != null) state.runGraphSnapshot = graphContentStamp();
+      if (target.runGraphSnapshot != null) target.runGraphSnapshot = graphContentStamp();
       return workflowSummary();
     case "get_node_details":
       return nodeDetails(args.id);
     case "search_installed_nodes":
       return searchInstalledNodes(args.query, args.limit);
     case "add_node":
-      return addNode(args.type, args.x, args.y, args.title, args.near);
+      return addNode(args.type, args.x, args.y, args.title, args.near, true, target);
     case "remove_node":
-      return removeNode(args.id);
+      return removeNode(args.id, target);
     case "connect_nodes":
-      return connectNodes(args.source_id, args.source_slot, args.target_id, args.target_slot);
+      return connectNodes(args.source_id, args.source_slot, args.target_id, args.target_slot, true, target);
     case "disconnect_link":
-      return disconnectLink(args.link_id);
+      return disconnectLink(args.link_id, true, target);
     case "set_widget_value":
-      return setWidgetValue(args.id, args.name, args.value);
+      return setWidgetValue(args.id, args.name, args.value, true, target);
     case "move_node":
-      return moveNode(args.id, args.x, args.y);
+      return moveNode(args.id, args.x, args.y, true, target);
     case "apply_workflow_edits":
-      return applyWorkflowEdits(args.operations);
+      return applyWorkflowEdits(args.operations, target);
     case "list_prompt_nodes":
       return listPromptNodes();
     case "set_prompt":
-      return setPrompt(args.text, args.target);
+      return setPrompt(args.text, args.target, target);
     case "get_selection":
       return getSelection();
     case "highlight_nodes":
       if (state.config?.highlight?.enabled === false) {
         return { error: "Highlighting is disabled in settings." };
       }
-      return highlightNodes(args.ids, args.center !== false, args.add === true);
+      return highlightNodes(args.ids, args.center !== false, args.add === true, target);
     case "layout_workflow":
-      return layoutWorkflow(args.scope);
+      return layoutWorkflow(args.scope, target);
     case "validate_workflow":
-      return validateWorkflow();
+      return validateWorkflow(target);
     case "remember_lesson":
-      return rememberLesson(args.text, args.tags, args.pinned === true);
+      return rememberLesson(args.text, args.tags, args.pinned === true, target);
     case "search_memory":
       return searchMemory(args.query, args.limit);
     case "recall_experience":
@@ -2647,7 +2687,7 @@ async function executeTool(name, args) {
     case "search_docs":
       return searchDocs(args.query, args.limit, args.source);
     case "get_node_docs":
-      return getNodeDocs(args.type, args.limit);
+      return getNodeDocs(args.type, args.limit, target);
     case "suggest_node_pack":
       return suggestNodePack(args.repo_url, args.name);
     default:
@@ -2657,12 +2697,19 @@ async function executeTool(name, args) {
 
 async function submitInput() {
   const text = state.dom.input.value.trim();
-  if (state.compactionInProgress) {
-    appendNotice("Chat compaction is still running. Your message is still in the composer.");
+  const activeKey = resolveWorkflowKey();
+  if (activeKey && activeKey !== state.sessionKey) {
+    if (!text) return;
+    await switchSession(activeKey);
     return;
   }
-  if (!text || state.busy || state.requestActive || state.historyLoading) return;
-  if (state.llmUnloading) { appendNotice("Wait for model unloading to finish, then send again."); return; }
+  const target = activeSession();
+  if (target.compactionInProgress) {
+    appendNotice("Chat compaction is still running. Your message is still in the composer.", target);
+    return;
+  }
+  if (!text || target.busy || target.requestActive || target.historyLoading) return;
+  if (state.llmUnloading) { appendNotice("Wait for model unloading to finish, then send again.", target); return; }
   const command = text.toLowerCase();
   const testsActive = state.workflowTestRunning || state.pendingWorkflowTests || Boolean(state.buildTargetResolver);
 
@@ -2675,7 +2722,7 @@ async function submitInput() {
     state.buildTargetResolver = null;
     state.dom.input.value = "";
     state.dom.input.style.height = "auto";
-    appendBubble("user", text);
+    appendBubble("user", text, target);
     resolve(text);
     return;
   }
@@ -2686,7 +2733,7 @@ async function submitInput() {
       state.pendingCard(command === "ok" ? "continue" : command);
       return;
     }
-    appendNotice('Workflow tests are running. Type "cancel" to stop, or answer with yes/no/continue when prompted.');
+    appendNotice('Workflow tests are running. Type "cancel" to stop, or answer with yes/no/continue when prompted.', target);
     return;
   }
   if (state.pendingWorkflowTests && command === "start") {
@@ -2696,22 +2743,22 @@ async function submitInput() {
     return;
   }
 
-  const activeKey = resolveWorkflowKey();
-  if (!activeKey) { appendNotice("Wait for the workflow tab to finish loading before sending."); return; }
-  if (activeKey && activeKey !== state.sessionKey) { await switchSession(activeKey); return; }
-  if (state.historyLoadFailed) { await loadHistory(); return; }
-  state.requestActive = true;
-  state.cancelled = false;
-  state.runWorkflowKey = activeKey;
-  state.runThinking = { ...(state.config?.thinking || {}) };
-  state.runSelectionContext = selectionContext();
-  state.runGraphSnapshot = graphContentStamp();
+  if (!activeKey) { appendNotice("Wait for the workflow tab to finish loading before sending.", target); return; }
+  if (target.historyLoadFailed) { await loadHistory(target); return; }
+  target.requestActive = true;
+  target.cancelled = false;
+  target.runWorkflowKey = activeKey;
+  target.runThinking = { ...(state.config?.thinking || {}) };
+  target.runSelectionContext = selectionContext(target);
+  target.runGraphSnapshot = graphContentStamp();
+  if (target !== state && target.key === state.sessionKey) syncStateFromSession(target);
   try {
     state.dom.input.value = "";
     state.dom.input.style.height = "auto";
+    if (target !== state) target.draftText = "";
 
     const config = state.config?.images || {};
-    const manual = state.attachments.map((attachment) => attachment.dataUrl);
+    const manual = target.attachments.map((attachment) => attachment.dataUrl);
     const images = [...manual];
     if (state.visionSupported !== false) {
       let auto = [];
@@ -2720,49 +2767,60 @@ async function submitInput() {
           auto = await gatherAutoImages();
         } else if (config.auto_on_mention !== false && IMAGE_MENTION_RE.test(text)) {
           auto = await gatherMentionedImages(text);
-          if (auto.length) appendNotice(`Attached ${auto.length} workflow image(s) automatically.`);
+          if (auto.length) appendNotice(`Attached ${auto.length} workflow image(s) automatically.`, target);
         }
       }
       for (const url of auto) {
         if (!images.includes(url)) images.push(url);
       }
     } else if (manual.length || config.always_output || config.always_inputs || IMAGE_MENTION_RE.test(text)) {
-      appendNotice("Images not sent: the selected model does not support vision.");
+      appendNotice("Images not sent: the selected model does not support vision.", target);
     }
 
     const displayText = images.length ? `${text}\n[${images.length} image(s) attached]` : text;
-    appendBubble("user", displayText);
-    state.messages.push({ role: "user", content: text, images });
-    state.attachments = [];
-    renderAttachments();
-    scrollMessages();
-    state.runAddedNodeIds = [];
-    state.runMutatedGraph = false;
-    state.runArranged = false;
-    state.fixPasses = 0;
-    state.correctionHint = state.config?.memory?.auto_detect !== false && CORRECTION_RE.test(text);
-    state.runTaskText = text;
-    await refreshRelevantLessons(text);
-    await refreshRelevantExperiences(text);
-    await prepareContext();
-    if (!state.cancelled) await runAgentWithFixups();
+    appendBubble("user", displayText, target);
+    target.messages.push({ role: "user", content: text, images });
+    target.attachments = [];
+    if (target !== state && target.key === state.sessionKey) {
+      state.attachments = target.attachments;
+      renderAttachments();
+    } else if (target === state) {
+      renderAttachments();
+    }
+    scrollMessages(target);
+    target.runAddedNodeIds = [];
+    target.runMutatedGraph = false;
+    target.runArranged = false;
+    target.fixPasses = 0;
+    target.correctionHint = state.config?.memory?.auto_detect !== false && CORRECTION_RE.test(text);
+    target.runTaskText = text;
+    await refreshRelevantLessons(text, target);
+    await refreshRelevantExperiences(text, target);
+    await prepareContext(target);
+    if (!target.cancelled) await runAgentWithFixups(target);
   } catch (error) {
-    appendBubble("error", String(error?.message || error));
+    appendBubble("error", String(error?.message || error), target);
   } finally {
-    await saveHistory();
-    state.requestActive = false;
-    state.runWorkflowKey = null;
-    state.runThinking = null;
-    state.runGraphSnapshot = null;
-    await flushPendingSessionSwitch();
+    await saveHistory(activeKey, target);
+    target.requestActive = false;
+    target.runWorkflowKey = null;
+    target.runThinking = null;
+    target.runGraphSnapshot = null;
+    if (target !== state && target.key === state.sessionKey) syncStateFromSession(target);
+    if (!isStickySessionsEnabled()) await flushPendingSessionSwitch();
   }
 }
 
-function setBusy(busy) {
-  state.busy = busy;
-  const send = state.dom.send;
-  send.classList.toggle("ccb-cancel", busy);
-  send.textContent = busy ? "Cancel" : "Send";
+function setBusy(busy, target = state) {
+  target.busy = busy;
+  if (target === state || (target?.key && target.key === state.sessionKey)) {
+    state.busy = busy;
+    const send = state.dom.send;
+    if (send) {
+      send.classList.toggle("ccb-cancel", busy);
+      send.textContent = busy ? "Cancel" : "Send";
+    }
+  }
 }
 
 function setTestBusy(busy) {
@@ -2789,152 +2847,164 @@ function cancelWorkflowTests() {
   appendNotice("Stopping the workflow tests\u2026");
 }
 
-function cancelAgent() {
-  if (!state.busy) return;
-  state.cancelled = true;
-  const pending = [...(state.pendingCards || [])].reverse();
+function cancelAgent(target = state) {
+  if (!target.busy) return;
+  target.cancelled = true;
+  const pending = [...(target.pendingCards || [])].reverse();
   if (pending.length) {
     for (const close of pending) close(false);
-  } else if (state.pendingCard) {
-    state.pendingCard(false);
+  } else if (target.pendingCard) {
+    target.pendingCard(false);
   }
-  if (state.abortController) {
-    state.abortController.abort();
+  if (target.abortController) {
+    target.abortController.abort();
   }
 }
 
-function appendSteer(text) {
+function appendSteer(text, target = state) {
   const bubble = el("div", { class: "ccb-msg ccb-steer" });
   bubble.textContent = `\u21aa ${text}`;
-  state.dom.messages.appendChild(bubble);
-  scrollMessages();
+  (target?.messagesEl || state.dom.messages).appendChild(bubble);
+  scrollMessages(target);
   return bubble;
 }
 
-function injectInstruction(rawText) {
-  if (state.runWorkflowKey && resolveWorkflowKey() !== state.runWorkflowKey) {
-    appendNotice("Return to the original workflow to add instructions to this running chat.");
+function injectInstruction(rawText, target = state) {
+  if (target.runWorkflowKey && resolveWorkflowKey() !== target.runWorkflowKey) {
+    appendNotice("Return to the original workflow to add instructions to this running chat.", target);
     return;
   }
   const text = String(rawText || "").trim();
   if (!text) return;
-  const pending = [...(state.pendingCards || [])].reverse();
+  const pending = [...(target.pendingCards || [])].reverse();
   if (pending.length) {
     for (const close of pending) close(false);
-  } else if (state.pendingCard) {
-    state.pendingCard(false);
+  } else if (target.pendingCard) {
+    target.pendingCard(false);
   }
   state.dom.input.value = "";
   state.dom.input.style.height = "auto";
-  state.pendingInjections.push({ role: "user", content: text, steer: true });
-  appendSteer(text);
+  if (target !== state) target.draftText = "";
+  target.pendingInjections.push({ role: "user", content: text, steer: true });
+  appendSteer(text, target);
   if (state.config?.memory?.auto_detect !== false && CORRECTION_RE.test(text)) {
-    state.correctionHint = true;
+    target.correctionHint = true;
   }
 }
 
-function flushInjections() {
-  if (!state.pendingInjections.length) return 0;
-  const queued = state.pendingInjections.splice(0);
-  for (const message of queued) state.messages.push(message);
+function flushInjections(target = state) {
+  if (!target.pendingInjections.length) return 0;
+  const queued = target.pendingInjections.splice(0);
+  for (const message of queued) target.messages.push(message);
   return queued.length;
 }
 
-async function runAgent() {
-  state.verifiedNodeTypes = new Set();
-  const runId = (state.runId += 1);
-  state.cancelled = false;
-  state.runArranged = false;
-  setBusy(true);
+async function runAgent(target = state) {
+  target.verifiedNodeTypes = new Set();
+  const runId = (target.runId += 1);
+  target.cancelled = false;
+  target.runArranged = false;
+  setBusy(true, target);
   try {
     let firstTurn = true;
     while (true) {
-      if (state.cancelled || state.runId !== runId) return;
-      flushInjections();
+      if (target.cancelled || target.runId !== runId) return;
+      flushInjections(target);
       if (!firstTurn && typeof prepareContext === "function") {
-        await prepareContext();
-        if (state.cancelled || state.runId !== runId) return;
+        await prepareContext(target);
+        if (target.cancelled || target.runId !== runId) return;
       }
       firstTurn = false;
-      const { text, toolCalls, reasoning } = await streamAssistantReply();
-      if (state.cancelled || state.runId !== runId) return;
+      const { text, toolCalls, reasoning } = await streamAssistantReply(target);
+      if (target.cancelled || target.runId !== runId) return;
       if (!toolCalls.length) {
         const inline = extractInlineActions(text);
         if (inline.length) {
-          state.messages.push({ role: "assistant", content: text, reasoning });
+          target.messages.push({ role: "assistant", content: text, reasoning });
           await runToolBatch(inline,
-            (call) => runTool(call.name, call.arguments),
-            (call, result) => recordToolResult(call.name, result),
-            () => state.cancelled || state.runId !== runId);
+            (call) => runTool(call.name, call.arguments, target),
+            (call, result) => recordToolResult(call.name, result, undefined, target),
+            () => target.cancelled || target.runId !== runId);
           continue;
         }
         if (String(text || "").trim() || reasoning) {
-          state.messages.push({ role: "assistant", content: text, reasoning });
+          target.messages.push({ role: "assistant", content: text, reasoning });
         }
-        if (flushInjections()) continue;
+        if (flushInjections(target)) continue;
         break;
       }
-      state.messages.push({
+      target.messages.push({
         role: "assistant",
         content: text,
         reasoning,
         tool_calls: toolCalls.map(toOpenAiToolCall),
       });
       await runToolBatch(toolCalls,
-        (call) => runTool(call.name, safeParse(call.arguments)),
-        (call, result) => recordToolResult(call.name, result, call.id),
-        () => state.cancelled || state.runId !== runId);
+        (call) => runTool(call.name, safeParse(call.arguments), target),
+        (call, result) => recordToolResult(call.name, result, call.id, target),
+        () => target.cancelled || target.runId !== runId);
     }
-    if (state.cancelled) {
-      appendNotice("Cancelled.");
+    if (target.cancelled) {
+      appendNotice("Cancelled.", target);
     }
   } catch (error) {
-    if (state.runId !== runId) return;
-    if (state.cancelled || error?.name === "AbortError") {
-      appendNotice("Cancelled.");
+    if (target.runId !== runId) return;
+    if (target.cancelled || error?.name === "AbortError") {
+      appendNotice("Cancelled.", target);
     } else {
-      appendBubble("error", String(error?.message || error));
+      appendBubble("error", String(error?.message || error), target);
     }
   } finally {
-    if (state.runId === runId) {
-      flushInjections();
-      state.abortController = null;
-      await saveHistory();
-      setBusy(false);
-      scrollMessages();
+    if (target.runId === runId) {
+      flushInjections(target);
+      target.abortController = null;
+      await saveHistory(target.key, target);
+      setBusy(false, target);
+      scrollMessages(target);
     }
   }
 }
 
-function autoLayoutIfNeeded() {
-  if (state.runWorkflowKey) assertRunWorkflow();
+function autoLayoutIfNeeded(target = state) {
+  if (target.runWorkflowKey) assertRunWorkflow(target);
   if (state.config?.layout?.auto_after_build === false) return;
-  if (!state.runAddedNodeIds.length || state.runArranged) return;
-  layoutWorkflow("added");
+  if (!target.runAddedNodeIds.length || target.runArranged) return;
+  layoutWorkflow("added", target);
 }
 
-async function runAgentWithFixups() {
+async function runAgentWithFixups(target = state) {
   try {
-    await runAgent();
-    state.correctionHint = false;
-    if (state.cancelled) return;
-    autoLayoutIfNeeded();
-    if (state.config?.validate?.auto_fix === false || !state.runMutatedGraph) return;
+    await runAgent(target);
+    target.correctionHint = false;
+    if (target.cancelled) return;
+    if (target.runWorkflowKey && target.runAddedNodeIds.length && !target.runArranged && state.config?.layout?.auto_after_build !== false) {
+      if (typeof waitForRunWorkflow === "function" && typeof isStickySessionsEnabled === "function" && isStickySessionsEnabled()) {
+        await waitForRunWorkflow(target.runWorkflowKey, target.abortController?.signal, target, "layout_workflow");
+      }
+    }
+    autoLayoutIfNeeded(target);
+    if (state.config?.validate?.auto_fix === false || !target.runMutatedGraph) return;
     const maxPasses = Math.max(0, Math.min(2, Number(state.config?.validate?.max_passes ?? 1)));
     for (let pass = 0; pass < maxPasses; pass += 1) {
-      const report = await validateWorkflow();
+      const report = await validateWorkflow(target);
       if (report.ok) return;
-      state.fixPasses += 1;
+      target.fixPasses += 1;
       appendNotice(
         `Follow-up pass: ${report.counts.unconnected} unconnected input(s), ${report.counts.dangling} dangling link(s).`,
+        target,
       );
-      state.messages.push({ role: "user", content: validationMessage(report), synthetic: true });
-      await saveHistory();
-      await runAgent();
-      if (state.cancelled) return;
-      autoLayoutIfNeeded();
+      target.messages.push({ role: "user", content: validationMessage(report), synthetic: true });
+      await saveHistory(target.key, target);
+      await runAgent(target);
+      if (target.cancelled) return;
+      if (target.runWorkflowKey && target.runAddedNodeIds.length && !target.runArranged && state.config?.layout?.auto_after_build !== false) {
+        if (typeof waitForRunWorkflow === "function" && typeof isStickySessionsEnabled === "function" && isStickySessionsEnabled()) {
+          await waitForRunWorkflow(target.runWorkflowKey, target.abortController?.signal, target, "layout_workflow");
+        }
+      }
+      autoLayoutIfNeeded(target);
     }
-    const finalReport = await validateWorkflow();
+    const finalReport = await validateWorkflow(target);
     if (!finalReport.ok) {
       const names = finalReport.unconnected_required
         .slice(0, 8)
@@ -2944,10 +3014,12 @@ async function runAgentWithFixups() {
         `Still unconnected after the fix pass: ${names.join(", ") || "dangling links"}${
           finalReport.counts.unconnected > 8 ? "\u2026" : ""
         }`,
+        target,
       );
     }
   } catch (error) {
-    appendBubble("error", String(error?.message || error));
+    if (target.cancelled || error?.name === "AbortError") return;
+    appendBubble("error", String(error?.message || error), target);
   }
 }
 
@@ -2994,12 +3066,12 @@ async function runToolBatch(calls, execute, record, cancelled) {
   }
 }
 
-async function runTool(name, args) {
-  const notice = appendNotice(`\u25b6 ${name} ${truncate(safeStringify(args), 200)}`);
+async function runTool(name, args, target = state) {
+  const notice = appendNotice(`\u25b6 ${name} ${truncate(safeStringify(args), 200)}`, target);
   debugLog("tool", name, { arg_keys: Object.keys(args || {}) });
   let result;
   try {
-    result = await executeTool(name, args || {});
+    result = await executeTool(name, args || {}, target);
   } catch (error) {
     result = { error: String(error?.message || error) };
   }
@@ -3007,7 +3079,7 @@ async function runTool(name, args) {
   return result;
 }
 
-function recordToolResult(name, result, toolCallId) {
+function recordToolResult(name, result, toolCallId, target = state) {
   const cap = typeof limitSetting === "function" ? limitSetting("tool_result_chars", 0) : 0;
   let content;
   if (name === "get_node_docs" && cap > 0 && result && typeof result === "object" && !Array.isArray(result)) {
@@ -3036,9 +3108,9 @@ function recordToolResult(name, result, toolCallId) {
     content = safeStringify(result, cap);
   }
   if (toolCallId) {
-    state.messages.push({ role: "tool", tool_call_id: toolCallId, content });
+    target.messages.push({ role: "tool", tool_call_id: toolCallId, content });
   } else {
-    state.messages.push({ role: "user", content: `Tool result for ${name}: ${content}` });
+    target.messages.push({ role: "user", content: `Tool result for ${name}: ${content}` });
   }
 }
 
@@ -3046,38 +3118,39 @@ function showThinking() {
   return state.config?.thinking?.enabled !== false;
 }
 
-function appendReasoning(bubble = null) {
+function appendReasoning(bubble = null, target = state) {
   const box = el("details", { class: "ccb-reasoning" });
   const summary = el("summary", { class: "ccb-reasoning-summary", text: "Thinking\u2026" });
   const body = el("div", { class: "ccb-reasoning-body" });
   box.appendChild(summary);
   box.appendChild(body);
-  if (bubble) state.dom.messages.insertBefore(box, bubble);
-  else state.dom.messages.appendChild(box);
+  const container = target?.messagesEl || state.dom.messages;
+  if (bubble) container.insertBefore(box, bubble);
+  else container.appendChild(box);
   return { box, summary, body };
 }
 
-async function streamAssistantReply() {
-  state.abortController = new AbortController();
-  const bubble = appendBubble("assistant", "");
+async function streamAssistantReply(target = state) {
+  target.abortController = new AbortController();
+  const bubble = appendBubble("assistant", "", target);
   bubble.classList.add("ccb-typing");
   let text = "";
   let reasoning = "";
   let reasoningView = null;
   try {
-    const result = await streamChat(buildMessages(), TOOLS, (event) => {
+    const result = await streamChat(buildMessages(target), TOOLS, (event) => {
       if (event.type === "text") {
         text += event.text;
         bubble.textContent = text;
-        scrollMessages();
+        scrollMessages(target);
       } else if (event.type === "reasoning" && showThinking()) {
         reasoning += event.text;
-        if (!reasoningView) reasoningView = appendReasoning(bubble);
+        if (!reasoningView) reasoningView = appendReasoning(bubble, target);
         reasoningView.body.textContent = reasoning;
         reasoningView.summary.textContent = `Thinking\u2026 (${reasoning.length.toLocaleString()} chars)`;
-        scrollMessages();
+        scrollMessages(target);
       }
-    }, state.abortController.signal, state.runThinking);
+    }, target.abortController.signal, target.runThinking);
     if (!text && !result.toolCalls.length) bubble.remove();
     if (reasoningView && !reasoning) reasoningView.box.remove();
     return { text: result.text, toolCalls: result.toolCalls, reasoning };
@@ -3090,27 +3163,27 @@ async function streamAssistantReply() {
   }
 }
 
-function selectionContext() {
+function selectionContext(target = state) {
   if (state.config?.selection?.enabled === false) return "";
   const nodes = getSelectedNodes();
   if (!nodes.length) return "";
-  const botIds = state.botHighlightedIds.map(String).sort().join(",");
+  const botIds = (target.botHighlightedIds || []).map(String).sort().join(",");
   const selectedIds = nodes.map((node) => String(node.id)).sort().join(",");
   if (botIds && selectedIds === botIds) return "";
   const parts = nodes.map((node) => `node ${node.id} (${node.type}) "${node.title || node.type}"`);
   return `Current canvas selection (${nodes.length}): ${parts.join("; ")}. If the user refers to "this", "these", or "the selected node(s)", act on these.`;
 }
 
-function buildMessages() {
-  const context = state.requestActive ? state.runSelectionContext : selectionContext();
-  const lessons = lessonsContext();
-  const experiences = experienceContext();
-  const hint = state.correctionHint
+function buildMessages(target = state) {
+  const context = target.requestActive ? target.runSelectionContext : selectionContext(target);
+  const lessons = lessonsContext(target);
+  const experiences = experienceContext(target);
+  const hint = target.correctionHint
     ? "The user's latest message sounds like a correction. If they are correcting a mistake, call remember_lesson with a short general rule before continuing."
     : "";
   const history = [];
   let started = false;
-  for (const message of state.messages) {
+  for (const message of target.messages) {
     if (!started) {
       if (message.role === "system") {
         history.push(message);
@@ -3196,25 +3269,25 @@ function extractInlineActions(text) {
   return actions;
 }
 
-function appendBubble(role, text) {
+function appendBubble(role, text, target = state) {
   const bubble = el("div", { class: `ccb-msg ccb-${role}` });
   bubble.textContent = text;
-  state.dom.messages.appendChild(bubble);
-  scrollMessages();
+  (target?.messagesEl || state.dom.messages).appendChild(bubble);
+  scrollMessages(target);
   return bubble;
 }
 
-function appendNotice(text) {
+function appendNotice(text, target = state) {
   const notice = el("div", { class: "ccb-tool" });
   notice.textContent = text;
-  state.dom.messages.appendChild(notice);
-  scrollMessages();
+  (target?.messagesEl || state.dom.messages).appendChild(notice);
+  scrollMessages(target);
   return notice;
 }
 
-function scrollMessages() {
-  const container = state.dom.messages;
-  container.scrollTop = container.scrollHeight;
+function scrollMessages(target = state) {
+  const container = target?.messagesEl || state.dom.messages;
+  if (container) container.scrollTop = container.scrollHeight;
 }
 
 function truncate(text, length) {
@@ -3379,13 +3452,13 @@ function assistantFetchApi(path, options = {}) {
   });
 }
 
-function appendChatCard(text, buttons) {
+function appendChatCard(text, buttons, target = state) {
   const card = el("div", { class: "ccb-card" });
   card.appendChild(el("div", { class: "ccb-card-text", text }));
   const actions = el("div", { class: "ccb-card-actions" });
   const buttonEls = [];
   return new Promise((resolve) => {
-    const stack = (state.pendingCards ??= []);
+    const stack = (target.pendingCards ??= []);
     let closed = false;
     const close = (value) => {
       if (closed) return;
@@ -3393,11 +3466,11 @@ function appendChatCard(text, buttons) {
       for (const button of buttonEls) button.disabled = true;
       const index = stack.indexOf(close);
       if (index !== -1) stack.splice(index, 1);
-      if (state.pendingCard === close) state.pendingCard = stack[stack.length - 1] || null;
+      if (target.pendingCard === close) target.pendingCard = stack[stack.length - 1] || null;
       resolve(value);
     };
     stack.push(close);
-    state.pendingCard = close;
+    target.pendingCard = close;
     for (const spec of buttons) {
       const button = el("button", { class: `ccb-btn ${spec.class || ""}`.trim(), text: spec.label });
       button.addEventListener("click", () => close(spec.value));
@@ -3405,34 +3478,37 @@ function appendChatCard(text, buttons) {
       actions.appendChild(button);
     }
     card.appendChild(actions);
-    state.dom.messages.appendChild(card);
-    scrollMessages();
+    (target?.messagesEl || state.dom.messages).appendChild(card);
+    scrollMessages(target);
   });
 }
 
-function confirmDialog(title, detail, confirmLabel = "Confirm") {
+function confirmDialog(title, detail, confirmLabel = "Confirm", target = state) {
   const text = detail ? `${title}\n${detail}` : title;
   return appendChatCard(text, [
     { label: "Cancel", value: false },
     { label: confirmLabel, value: true, class: confirmLabel === "Install" ? "ccb-primary" : "ccb-danger" },
-  ]);
+  ], target);
 }
 
 async function startNewChat() {
-  if (state.busy || state.requestActive || state.workflowTestRunning || state.historyLoading || state.compactionInProgress) {
-    appendNotice("Wait for the current request to finish before starting a new chat.");
+  const active = typeof activeSession === "function" ? activeSession() : state;
+  if (active.busy || active.requestActive || active.workflowTestRunning || active.historyLoading || active.compactionInProgress) {
+    appendNotice("Wait for the current request to finish before starting a new chat.", active);
     return;
   }
   const activeKey = resolveWorkflowKey();
   if (!activeKey) return;
   if (activeKey !== state.sessionKey) { await switchSession(activeKey); return; }
-  if (state.historyLoadFailed) { await loadHistory(); return; }
-  state.historyRevision = (state.historyRevision || 0) + 1;
-  state.messages = [];
-  state.dom.messages.innerHTML = "";
-  state.dom.messages.dataset.welcomed = "1";
-  appendNotice("New chat started.");
-  saveHistory();
+  if (active.historyLoadFailed) { await loadHistory(active); return; }
+  active.historyRevision = (active.historyRevision || 0) + 1;
+  active.messages = [];
+  if (active !== state) state.messages = active.messages;
+  const container = active?.messagesEl || state.dom.messages;
+  container.innerHTML = "";
+  container.dataset.welcomed = "1";
+  appendNotice("New chat started.", active);
+  saveHistory(activeKey, active);
 }
 
 async function loadConfig() {
@@ -3472,6 +3548,7 @@ function populateSettings() {
   populateThinkingLevelMenu();
   const dockMode = String(config.ui?.dock_mode || "overview").trim().toLowerCase();
   setValue("#ccb-dock-mode", dockMode === "floating" || dockMode === "sidebar" ? dockMode : "overview");
+  setValue("#ccb-session-sticky", String(config.session?.sticky === true));
   setValue("#ccb-unload-on-execute", String(config.unload?.on_execute !== false));
   setValue("#ccb-console-enabled", String(config.console?.enabled !== false));
   setValue("#ccb-images-output", String(images.always_output === true));
@@ -3583,6 +3660,9 @@ function collectSettings() {
     },
     ui: {
       dock_mode: get("#ccb-dock-mode") || "overview",
+    },
+    session: {
+      sticky: get("#ccb-session-sticky") === "true",
     },
     console: {
       enabled: get("#ccb-console-enabled") === "true",
@@ -3720,6 +3800,7 @@ async function saveSettings() {
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
     state.config = payload.config;
+    if (isStickySessionsEnabled()) captureCurrentSessionIntoMap();
     const nextDockMode = getDockMode();
     populateSettings();
     if (nextDockMode !== state.dockMode) {
@@ -4397,37 +4478,265 @@ function resolveWorkflowKey() {
   return key;
 }
 
-function renderHistory() {
+const _workflowWaiters = new Set();
+
+function isStickySessionsEnabled() {
+  return state.config?.session?.sticky === true;
+}
+
+function createWorkflowSession(key, existingMessagesEl = null) {
+  const messagesEl = existingMessagesEl || el("div", { class: "ccb-messages" });
+  messagesEl.dataset.workflowKey = key || "";
+  return {
+    key,
+    messagesEl,
+    messages: [],
+    attachments: [],
+    draftText: "",
+    busy: false,
+    requestActive: false,
+    cancelled: false,
+    abortController: null,
+    pendingCard: null,
+    pendingCards: [],
+    pendingInjections: [],
+    runId: 0,
+    runWorkflowKey: null,
+    runThinking: null,
+    runSelectionContext: "",
+    runGraphSnapshot: null,
+    runAddedNodeIds: [],
+    runMutatedGraph: false,
+    runArranged: false,
+    runTaskText: "",
+    runNodeOwner: null,
+    verifiedNodeTypes: new Set(),
+    fixPasses: 0,
+    correctionHint: false,
+    relevantLessons: [],
+    relevantExperiences: [],
+    botHighlightedIds: [],
+    historyLoading: false,
+    historyLoaded: false,
+    historyLoadFailed: false,
+    historyRevision: 0,
+    compactionInProgress: false,
+    workflowTestRunning: false,
+    workflowTestCancel: false,
+    pendingWorkflowTests: false,
+    buildTargetResolver: null,
+    testAbortController: null,
+  };
+}
+
+function captureCurrentSessionIntoMap() {
+  const key = state.sessionKey;
+  if (!key) return null;
+  state.workflowSessions ||= new Map();
+  const existing = state.workflowSessions.get(key);
+  if (existing) return existing;
+  const session = createWorkflowSession(key, state.dom?.messages || null);
+  session.messages = Array.isArray(state.messages) ? state.messages : [];
+  session.attachments = Array.isArray(state.attachments) ? state.attachments : [];
+  session.draftText = state.dom?.input?.value || "";
+  session.busy = Boolean(state.busy);
+  session.requestActive = Boolean(state.requestActive);
+  session.cancelled = Boolean(state.cancelled);
+  session.abortController = state.abortController || null;
+  session.pendingCard = state.pendingCard || null;
+  session.pendingCards = Array.isArray(state.pendingCards) ? state.pendingCards : [];
+  session.pendingInjections = Array.isArray(state.pendingInjections) ? state.pendingInjections : [];
+  session.runId = state.runId || 0;
+  session.runWorkflowKey = state.runWorkflowKey || null;
+  session.runThinking = state.runThinking || null;
+  session.runSelectionContext = state.runSelectionContext || "";
+  session.runGraphSnapshot = state.runGraphSnapshot ?? null;
+  session.runAddedNodeIds = Array.isArray(state.runAddedNodeIds) ? state.runAddedNodeIds : [];
+  session.runMutatedGraph = Boolean(state.runMutatedGraph);
+  session.runArranged = Boolean(state.runArranged);
+  session.runTaskText = state.runTaskText || "";
+  session.runNodeOwner = state.runNodeOwner || null;
+  session.verifiedNodeTypes = state.verifiedNodeTypes || new Set();
+  session.fixPasses = state.fixPasses || 0;
+  session.correctionHint = Boolean(state.correctionHint);
+  session.relevantLessons = Array.isArray(state.relevantLessons) ? state.relevantLessons : [];
+  session.relevantExperiences = Array.isArray(state.relevantExperiences) ? state.relevantExperiences : [];
+  session.botHighlightedIds = Array.isArray(state.botHighlightedIds) ? state.botHighlightedIds : [];
+  session.historyLoading = Boolean(state.historyLoading);
+  session.historyLoaded = !state.historyLoading && !state.historyLoadFailed;
+  session.historyLoadFailed = Boolean(state.historyLoadFailed);
+  session.historyRevision = state.historyRevision || 0;
+  session.compactionInProgress = Boolean(state.compactionInProgress);
+  state.workflowSessions.set(key, session);
+  return session;
+}
+
+function ensureWorkflowSession(key) {
+  if (!key) return createWorkflowSession(null);
+  state.workflowSessions ||= new Map();
+  let session = state.workflowSessions.get(key);
+  if (!session) {
+    session = createWorkflowSession(key);
+    const draft = state.sessionDrafts?.get(key);
+    if (draft) {
+      session.draftText = draft.text || "";
+      session.attachments = Array.isArray(draft.attachments) ? draft.attachments : [];
+    }
+    state.workflowSessions.set(key, session);
+  }
+  return session;
+}
+
+function activeSession() {
+  if (typeof isStickySessionsEnabled === "function" && isStickySessionsEnabled() && state.sessionKey) {
+    return captureCurrentSessionIntoMap() || state;
+  }
+  return state;
+}
+
+function mountSessionMessagesEl(messagesEl) {
+  const current = state.dom?.messages;
+  if (!messagesEl || current === messagesEl) return;
+  if (current?.parentNode) current.parentNode.replaceChild(messagesEl, current);
+  if (state.dom) state.dom.messages = messagesEl;
+}
+
+function syncStateFromSession(session) {
+  if (!session || session === state) return;
+  state.messages = session.messages;
+  state.attachments = session.attachments;
+  state.busy = session.busy;
+  state.requestActive = session.requestActive;
+  state.cancelled = session.cancelled;
+  state.abortController = session.abortController;
+  state.pendingCard = session.pendingCard;
+  state.pendingCards = session.pendingCards;
+  state.pendingInjections = session.pendingInjections;
+  state.runId = session.runId;
+  state.runWorkflowKey = session.runWorkflowKey;
+  state.runThinking = session.runThinking;
+  state.runSelectionContext = session.runSelectionContext;
+  state.runGraphSnapshot = session.runGraphSnapshot;
+  state.runAddedNodeIds = session.runAddedNodeIds;
+  state.runMutatedGraph = session.runMutatedGraph;
+  state.runArranged = session.runArranged;
+  state.runTaskText = session.runTaskText;
+  state.runNodeOwner = session.runNodeOwner;
+  state.verifiedNodeTypes = session.verifiedNodeTypes;
+  state.fixPasses = session.fixPasses;
+  state.correctionHint = session.correctionHint;
+  state.relevantLessons = session.relevantLessons;
+  state.relevantExperiences = session.relevantExperiences;
+  state.botHighlightedIds = session.botHighlightedIds;
+  state.historyLoading = session.historyLoading;
+  state.historyLoadFailed = session.historyLoadFailed;
+  state.historyRevision = session.historyRevision;
+  state.compactionInProgress = session.compactionInProgress;
+  if (session.messagesEl) mountSessionMessagesEl(session.messagesEl);
+}
+
+function hasActiveSessionRequest() {
+  if (state.busy || state.requestActive || state.workflowTestRunning || state.llmUnloading || state.compactionInProgress) {
+    return true;
+  }
+  if (!state.workflowSessions) return false;
+  for (const session of state.workflowSessions.values()) {
+    if (session.busy || session.requestActive || session.workflowTestRunning || session.compactionInProgress) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function notifyWorkflowWaiters() {
+  if (!_workflowWaiters.size) return;
+  const activeKey = resolveWorkflowKey();
+  for (const waiter of [..._workflowWaiters]) {
+    if (activeKey === waiter.key) {
+      _workflowWaiters.delete(waiter);
+      waiter.cleanup();
+      waiter.resolve();
+    }
+  }
+}
+
+async function waitForRunWorkflow(key, signal, target = state, label = "canvas action") {
+  if (!key || resolveWorkflowKey() === key) return;
+  if (!isStickySessionsEnabled()) {
+    assertRunWorkflow(target);
+    return;
+  }
+  if (signal?.aborted) {
+    const error = new Error("Cancelled.");
+    error.name = "AbortError";
+    throw error;
+  }
+  const notice = typeof appendNotice === "function"
+    ? appendNotice(`Paused \u2014 return to this workflow tab to continue (${label})\u2026`, target)
+    : null;
+  try {
+    await new Promise((resolve, reject) => {
+      const cleanup = () => {
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        _workflowWaiters.delete(waiter);
+        cleanup();
+        const error = new Error("Cancelled.");
+        error.name = "AbortError";
+        reject(error);
+      };
+      const waiter = { key, resolve, cleanup };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      _workflowWaiters.add(waiter);
+      notifyWorkflowWaiters();
+    });
+    if (notice) notice.textContent = `Resumed (${label}).`;
+  } catch (error) {
+    if (notice) notice.textContent = `Cancelled while waiting for this workflow (${label}).`;
+    throw error;
+  }
+}
+
+function renderHistory(target = state) {
+  const container = target?.messagesEl || state.dom.messages;
+  const owner = target?.key || target?.sessionKey || state.sessionKey || "";
   // Expose the displayed owner for diagnostics without exposing message content.
-  state.dom.messages.dataset.workflowKey = state.sessionKey || "";
-  state.dom.messages.innerHTML = "";
-  for (const message of state.messages) {
+  container.dataset.workflowKey = owner;
+  container.innerHTML = "";
+  for (const message of target.messages) {
     if (message.synthetic) continue;
     if ((message.role !== "user" && message.role !== "assistant") || typeof message.content !== "string") continue;
     const reasoning = message.role === "assistant" && message.reasoning && showThinking() ? message.reasoning : "";
     if (message.steer) {
-      if (message.content) appendSteer(message.content);
+      if (message.content) appendSteer(message.content, target);
       continue;
     }
     if (!message.content && !reasoning) continue;
     const suffix = message.image_count ? `\n[${message.image_count} image(s)]` : "";
-    const bubble = message.content ? appendBubble(message.role, message.content + suffix) : null;
+    const bubble = message.content ? appendBubble(message.role, message.content + suffix, target) : null;
     if (reasoning) {
-      const view = appendReasoning(bubble);
+      const view = appendReasoning(bubble, target);
       view.body.textContent = reasoning;
       view.summary.textContent = `Thinking\u2026 (${reasoning.length.toLocaleString()} chars)`;
     }
   }
-  updateCompactionButton();
+  if (target === state || (target?.key && target.key === state.sessionKey)) updateCompactionButton(target);
 }
 
-async function loadHistory() {
-  if (state.busy || state.requestActive || state.workflowTestRunning) return;
-  const key = state.sessionKey || resolveWorkflowKey();
+async function loadHistory(target = state) {
+  if (target.busy || target.requestActive || target.workflowTestRunning) return;
+  const isDefaultTarget = target === state;
+  const key = (isDefaultTarget ? state.sessionKey : target.key) || resolveWorkflowKey();
   if (!key) return;
-  state.sessionKey = key;
-  const revision = state.historyRevision = (state.historyRevision || 0) + 1;
-  state.historyLoading = true;
+  if (isDefaultTarget) state.sessionKey = key;
+  else target.key = key;
+  const revision = target.historyRevision = (target.historyRevision || 0) + 1;
+  target.historyLoading = true;
+  if (!isDefaultTarget && target.key === state.sessionKey) {
+    state.historyLoading = true;
+    state.historyRevision = revision;
+  }
   let messages = [];
   let failed = false;
   try {
@@ -4443,27 +4752,83 @@ async function loadHistory() {
       messages = payload.history;
     }
   } catch { failed = true; }
-  if (state.sessionKey !== key || state.historyRevision !== revision) return;
+  const currentKey = isDefaultTarget ? state.sessionKey : target.key;
+  if (currentKey !== key || target.historyRevision !== revision) return;
   // A load started during setup can resolve after some other path has begun a
   // request. Never replace the request's working transcript with startup data.
-  if (state.busy || state.requestActive || state.workflowTestRunning) {
+  if (target.busy || target.requestActive || target.workflowTestRunning) {
+    target.historyLoading = false;
+    if (!isDefaultTarget && target.key === state.sessionKey) state.historyLoading = false;
+    return;
+  }
+  target.historyLoading = false;
+  target.historyLoadFailed = failed;
+  target.historyLoaded = !failed;
+  if (!isDefaultTarget && target.key === state.sessionKey) {
     state.historyLoading = false;
-    return;
+    state.historyLoadFailed = failed;
   }
-  state.historyLoading = false;
-  state.historyLoadFailed = failed;
   if (failed) {
-    appendNotice("Could not load this workflow's chat. Send or New will retry; saved history has not been replaced.");
+    appendNotice("Could not load this workflow's chat. Send or New will retry; saved history has not been replaced.", target);
     return;
   }
-  state.messages = messages;
-  renderHistory();
-  updateContextStatus();
+  target.messages = messages;
+  if (!isDefaultTarget && target.key === state.sessionKey) state.messages = messages;
+  if (isDefaultTarget && state.workflowSessions?.has(key)) {
+    const existing = state.workflowSessions.get(key);
+    existing.messages = messages;
+    existing.historyLoading = false;
+    existing.historyLoadFailed = false;
+    existing.historyLoaded = true;
+    existing.historyRevision = revision;
+  }
+  renderHistory(target);
+  if (isDefaultTarget || target.key === state.sessionKey) updateContextStatus();
 }
 
 async function switchSession(newKey) {
   if (newKey === state.sessionKey) {
     state.pendingSessionKey = null;
+    if (typeof notifyWorkflowWaiters === "function") notifyWorkflowWaiters();
+    return;
+  }
+  if (typeof isStickySessionsEnabled === "function" && isStickySessionsEnabled()) {
+    debugLog("session", "switch_sticky", { key_hash: hashKey(newKey) });
+    state.sessionDrafts ||= new Map();
+    const outgoingKey = state.sessionKey;
+    const outgoing = outgoingKey ? captureCurrentSessionIntoMap() : null;
+    if (outgoing) {
+      outgoing.draftText = state.dom?.input?.value || "";
+      state.sessionDrafts.set(outgoingKey, {
+        text: outgoing.draftText, attachments: outgoing.attachments || [],
+      });
+    }
+    const incoming = ensureWorkflowSession(newKey);
+    const shouldLoad = Boolean(newKey) && !incoming.historyLoaded && !incoming.historyLoading && !incoming.busy && !incoming.requestActive;
+    state.sessionKey = newKey;
+    state.pendingSessionKey = null;
+    syncStateFromSession(incoming);
+    if (state.dom?.input) {
+      state.dom.input.value = incoming.draftText || "";
+      state.dom.input.style.height = "auto";
+    }
+    renderAttachments();
+    setBusy(incoming.busy, incoming);
+    updateContextStatus();
+    updateCompactionButton(incoming);
+    if (shouldLoad) {
+      await loadHistory(incoming);
+      if (state.sessionKey === newKey && !incoming.historyLoadFailed && !incoming.messages.length) {
+        appendNotice("New chat session for this workflow.", incoming);
+      }
+      scrollMessages(incoming);
+    } else if (!newKey) {
+      incoming.historyRevision = (incoming.historyRevision || 0) + 1;
+      incoming.historyLoading = false;
+      state.historyRevision = incoming.historyRevision;
+      state.historyLoading = false;
+    }
+    if (typeof notifyWorkflowWaiters === "function") notifyWorkflowWaiters();
     return;
   }
   if (state.busy || state.requestActive || state.workflowTestRunning) {
@@ -4509,7 +4874,16 @@ async function flushPendingSessionSwitch() {
 
 function onWorkflowMaybeChanged() {
   const key = resolveWorkflowKey();
-  if (key === state.sessionKey) { state.pendingSessionKey = null; return; }
+  if (key === state.sessionKey) {
+    state.pendingSessionKey = null;
+    if (typeof notifyWorkflowWaiters === "function") notifyWorkflowWaiters();
+    return;
+  }
+  if (typeof isStickySessionsEnabled === "function" && isStickySessionsEnabled()) {
+    state.pendingSessionKey = null;
+    void switchSession(key);
+    return;
+  }
   if (state.busy || state.requestActive || state.workflowTestRunning) {
     state.pendingSessionKey = key;
     return;
@@ -4523,8 +4897,8 @@ function startSessionWatcher() {
   if (poll > 0) setInterval(onWorkflowMaybeChanged, poll);
 }
 
-function assertRunWorkflow() {
-  if (state.runWorkflowKey && resolveWorkflowKey() !== state.runWorkflowKey) {
+function assertRunWorkflow(target = state) {
+  if (target.runWorkflowKey && resolveWorkflowKey() !== target.runWorkflowKey) {
     throw new Error("This request belongs to the original workflow. Return to that tab to continue edits; this canvas has not been changed.");
   }
 }
@@ -4559,11 +4933,11 @@ function setupCanvasCoexistence() {
   });
 }
 
-async function saveHistory(keyOverride) {
+async function saveHistory(keyOverride, target = state) {
   // Never guess a message owner's key from whichever canvas is now active.
-  const key = keyOverride || state.sessionKey;
-  if (!key || key === "__default__" || state.historyLoading || state.historyLoadFailed) return;
-  const messages = state.messages.map(historyMessageSnapshot);
+  const key = keyOverride || target.key || state.sessionKey;
+  if (!key || key === "__default__" || target.historyLoading || target.historyLoadFailed) return;
+  const messages = target.messages.map(historyMessageSnapshot);
   const body = JSON.stringify({ key, messages });
   state.unsavedHistories ||= new Map();
   state.historyWrites ||= new Map();
@@ -4577,7 +4951,9 @@ async function saveHistory(keyOverride) {
       state.unsavedHistories.delete(key);
     } catch {
       state.unsavedHistories.set(key, body);
-      if (state.sessionKey === key) appendNotice("Chat could not be saved. It is retained in this browser session; keep this page open and retry later.");
+      if (state.sessionKey === key || target.key === key) {
+        appendNotice("Chat could not be saved. It is retained in this browser session; keep this page open and retry later.", target);
+      }
     }
   });
   state.historyWrites.set(key, write);
@@ -4649,12 +5025,12 @@ function updateContextStatus() {
   element.textContent = `Context: ~${used.toLocaleString()} tokens used of ${windowText}`;
 }
 
-function truncateOldToolResults() {
+function truncateOldToolResults(target = state) {
   const cap = limitSetting("old_tool_result_chars", 0);
   if (!cap || cap <= 0) return;
   const keepRecent = 6;
-  for (let index = 0; index < state.messages.length - keepRecent; index += 1) {
-    const message = state.messages[index];
+  for (let index = 0; index < target.messages.length - keepRecent; index += 1) {
+    const message = target.messages[index];
     if (message.role === "tool" && typeof message.content === "string" && message.content.length > cap) {
       message.content = truncate(message.content, cap);
     }
@@ -4685,71 +5061,76 @@ async function requestSummary(messages) {
   return payload.summary || "";
 }
 
-function compactArchiveMessage() {
-  return [...state.messages].reverse().find((message) => Array.isArray(message.compaction_archive));
+function compactArchiveMessage(target = state) {
+  return [...target.messages].reverse().find((message) => Array.isArray(message.compaction_archive));
 }
 
-function updateCompactionButton() {
+function updateCompactionButton(target = state) {
   const button = state.dom?.compactChat;
   if (!button) return;
-  const canRestore = Boolean(compactArchiveMessage());
+  const active = target === state || (target?.key && target.key === state.sessionKey) ? target : state;
+  const canRestore = Boolean(compactArchiveMessage(active));
   button.textContent = canRestore ? "Restore" : "Compact";
   button.title = canRestore ? "Restore the full conversation saved before compaction" : "Compact this chat while keeping a restorable archive";
-  button.disabled = Boolean(state.compactionInProgress || state.busy || state.requestActive || state.workflowTestRunning || state.historyLoading);
+  button.disabled = Boolean(active.compactionInProgress || active.busy || active.requestActive || active.workflowTestRunning || active.historyLoading);
 }
 
 async function compactChat() {
-  if (state.busy || state.requestActive || state.workflowTestRunning || state.historyLoading || state.historyLoadFailed || state.llmUnloading || state.compactionInProgress) {
-    appendNotice("Wait for the current chat or workflow task to finish before compacting.");
+  const active = activeSession();
+  if (active.busy || active.requestActive || active.workflowTestRunning || active.historyLoading || active.historyLoadFailed || state.llmUnloading || active.compactionInProgress) {
+    appendNotice("Wait for the current chat or workflow task to finish before compacting.", active);
     return false;
   }
-  const archive = compactArchiveMessage();
-  if (archive) return restorePreviousChat();
+  const archive = compactArchiveMessage(active);
+  if (archive) return restorePreviousChat(active);
   const owner = resolveWorkflowKey();
   if (!owner || owner !== state.sessionKey) {
-    appendNotice("Wait for the active workflow chat to finish loading before compacting.");
+    appendNotice("Wait for the active workflow chat to finish loading before compacting.", active);
     return false;
   }
-  state.compactionInProgress = true;
-  updateCompactionButton();
+  active.compactionInProgress = true;
+  if (active !== state) state.compactionInProgress = true;
+  updateCompactionButton(active);
   try {
-    const compacted = await compactContext({ manual: true });
-    if (!compacted) appendNotice("There is not enough earlier chat to compact, or the chat changed before the summary finished.");
+    const compacted = await compactContext({ manual: true }, active);
+    if (!compacted) appendNotice("There is not enough earlier chat to compact, or the chat changed before the summary finished.", active);
     return compacted;
   } catch (error) {
-    appendNotice(`Compaction failed: ${error.message}`);
+    appendNotice(`Compaction failed: ${error.message}`, active);
     return false;
   } finally {
-    state.compactionInProgress = false;
-    updateCompactionButton();
+    active.compactionInProgress = false;
+    if (active !== state && active.key === state.sessionKey) state.compactionInProgress = false;
+    updateCompactionButton(active);
   }
 }
 
-async function restorePreviousChat() {
-  if (state.busy || state.requestActive || state.workflowTestRunning || state.historyLoading || state.compactionInProgress) {
-    appendNotice("Wait for the current chat or workflow task to finish before restoring.");
+async function restorePreviousChat(target = state) {
+  if (target.busy || target.requestActive || target.workflowTestRunning || target.historyLoading || target.compactionInProgress) {
+    appendNotice("Wait for the current chat or workflow task to finish before restoring.", target);
     return false;
   }
   const owner = resolveWorkflowKey();
   if (!owner || owner !== state.sessionKey) return false;
-  const archive = compactArchiveMessage();
+  const archive = compactArchiveMessage(target);
   if (!archive) return false;
-  const archiveIndex = state.messages.indexOf(archive);
+  const archiveIndex = target.messages.indexOf(archive);
   const retainedTail = Math.max(0, Number(archive.compaction_tail_count) || 0);
-  const messagesAfterRetainedTail = state.messages.slice(archiveIndex + 1 + retainedTail);
-  state.messages = [...state.messages.slice(0, archiveIndex), ...archive.compaction_archive, ...messagesAfterRetainedTail];
-  renderHistory();
+  const messagesAfterRetainedTail = target.messages.slice(archiveIndex + 1 + retainedTail);
+  target.messages = [...target.messages.slice(0, archiveIndex), ...archive.compaction_archive, ...messagesAfterRetainedTail];
+  if (target !== state && target.key === state.sessionKey) state.messages = target.messages;
+  renderHistory(target);
   updateContextStatus();
-  updateCompactionButton();
-  appendNotice("Restored the full conversation saved before compaction.");
-  await saveHistory(owner);
+  updateCompactionButton(target);
+  appendNotice("Restored the full conversation saved before compaction.", target);
+  await saveHistory(owner, target);
   return true;
 }
 
-async function compactContext({ manual = false } = {}) {
-  const owner = state.sessionKey;
-  const historyRevision = state.historyRevision || 0;
-  const originalReference = state.messages;
+async function compactContext({ manual = false } = {}, target = state) {
+  const owner = target.key || state.sessionKey;
+  const historyRevision = target.historyRevision || 0;
+  const originalReference = target.messages;
   const archive = originalReference.map((item) => historyMessageSnapshot(item, { includeArchive: false }));
   const originalJson = JSON.stringify(archive);
   const keepLast = Math.max(4, Number(state.config?.context?.keep_last) || 12);
@@ -4767,15 +5148,16 @@ async function compactContext({ manual = false } = {}) {
   if (!older.length) return false;
   const summary = await requestSummary(older);
   if (!summary) return false;
+  const currentOwner = target.key || state.sessionKey;
   if (
-    state.sessionKey !== owner ||
-    (state.historyRevision || 0) !== historyRevision ||
-    state.messages !== originalReference ||
-    JSON.stringify(state.messages.map((item) => historyMessageSnapshot(item, { includeArchive: false }))) !== originalJson ||
+    currentOwner !== owner ||
+    (target.historyRevision || 0) !== historyRevision ||
+    target.messages !== originalReference ||
+    JSON.stringify(target.messages.map((item) => historyMessageSnapshot(item, { includeArchive: false }))) !== originalJson ||
     (manual && resolveWorkflowKey() !== owner) ||
-    (manual && (state.busy || state.requestActive || state.workflowTestRunning))
+    (manual && (target.busy || target.requestActive || target.workflowTestRunning))
   ) return false;
-  state.messages = [
+  target.messages = [
     {
       role: "system",
       content: `Summary of earlier conversation:\n${summary}`,
@@ -4784,25 +5166,29 @@ async function compactContext({ manual = false } = {}) {
     },
     ...originalReference.slice(splitIndex),
   ];
-  appendNotice("Compacted the earlier conversation to fit the model context.");
-  updateContextStatus();
-  updateCompactionButton();
-  await saveHistory();
+  const isVisible = target === state || (target.key && target.key === state.sessionKey);
+  if (isVisible) state.messages = target.messages;
+  appendNotice("Compacted the earlier conversation to fit the model context.", target);
+  if (isVisible) {
+    updateContextStatus();
+    updateCompactionButton(target);
+  }
+  await saveHistory(owner, target);
   return true;
 }
 
-async function prepareContext() {
-  truncateOldToolResults();
+async function prepareContext(target = state) {
+  truncateOldToolResults(target);
   if (state.config?.context?.auto_compact === false) return;
   const budget = contextBudget();
   if (!budget) return;
-  if (messagesTokens(buildMessages()) <= budget) return;
+  if (messagesTokens(buildMessages(target)) <= budget) return;
   try {
-    const compacted = await compactContext();
+    const compacted = await compactContext({}, target);
     debugLog("context", "compact", { compacted, budget });
   } catch (error) {
     debugLog("context", "compact_error", { error: String(error?.message || error) });
-    appendNotice(`Compaction failed: ${error.message}`);
+    appendNotice(`Compaction failed: ${error.message}`, target);
   }
 }
 
@@ -4869,9 +5255,9 @@ async function loadLessons() {
   renderMemoryList();
 }
 
-async function refreshRelevantLessons(query) {
+async function refreshRelevantLessons(query, target = state) {
   if (state.config?.memory?.enabled === false) {
-    state.relevantLessons = [];
+    target.relevantLessons = [];
     return;
   }
   const limit = Number(state.config?.memory?.inject_limit) || 0;
@@ -4882,13 +5268,13 @@ async function refreshRelevantLessons(query) {
       body: JSON.stringify({ query: query || "", limit }),
     });
     const payload = await response.json();
-    state.relevantLessons = Array.isArray(payload.lessons) ? payload.lessons : [];
+    target.relevantLessons = Array.isArray(payload.lessons) ? payload.lessons : [];
   } catch {
-    state.relevantLessons = [];
+    target.relevantLessons = [];
   }
 }
 
-async function rememberLesson(text, tags, pinned) {
+async function rememberLesson(text, tags, pinned, target = state) {
   if (!text) return { error: "Missing lesson text." };
   const response = await assistantFetchApi("/chatbot/memory", {
     method: "POST",
@@ -4899,10 +5285,10 @@ async function rememberLesson(text, tags, pinned) {
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
   state.lessons = payload.lessons || [];
   renderMemoryList();
-  await refreshRelevantLessons(text);
+  await refreshRelevantLessons(text, target);
   const result = payload.result || {};
   if (result.merged) {
-    appendNotice(`Merged into existing lesson #${result.id}.`);
+    appendNotice(`Merged into existing lesson #${result.id}.`, target);
     return { ok: true, merged: true, id: result.id, remembered: text };
   }
   return { ok: true, remembered: text };
@@ -5039,9 +5425,9 @@ function experienceLine(item) {
   return head + tail + error + caveat;
 }
 
-function experienceContext() {
+function experienceContext(target = state) {
   if (state.config?.experience?.enabled === false) return "";
-  const items = state.relevantExperiences;
+  const items = target.relevantExperiences || [];
   if (!items.length) return "";
   const lines = items.map(experienceLine).filter(Boolean);
   if (!lines.length) return "";
@@ -5051,9 +5437,9 @@ function experienceContext() {
   );
 }
 
-async function refreshRelevantExperiences(task) {
+async function refreshRelevantExperiences(task, target = state) {
   if (state.config?.experience?.enabled === false) {
-    state.relevantExperiences = [];
+    target.relevantExperiences = [];
     return;
   }
   const limit = Number(state.config?.experience?.recall_limit) || 0;
@@ -5064,9 +5450,9 @@ async function refreshRelevantExperiences(task) {
       body: JSON.stringify({ task: task || "", limit }),
     });
     const payload = await response.json();
-    state.relevantExperiences = Array.isArray(payload.experiences) ? payload.experiences : [];
+    target.relevantExperiences = Array.isArray(payload.experiences) ? payload.experiences : [];
   } catch {
-    state.relevantExperiences = [];
+    target.relevantExperiences = [];
   }
 }
 
@@ -5304,16 +5690,19 @@ function renderMemoryList() {
   }
 }
 
-function lessonsContext() {
+function lessonsContext(target = state) {
   if (state.config?.memory?.enabled === false) return "";
-  const lessons = state.relevantLessons;
+  const lessons = target.relevantLessons || [];
   if (!lessons.length) return "";
   const lines = lessons.map((lesson) => `- ${lesson.text}${lesson.pinned ? " (always apply)" : ""}`);
   return `Lessons learned from past corrections and preferences (follow these):\n${lines.join("\n")}`;
 }
 
 async function unloadLlm(quiet = false) {
-  if (state.busy || state.requestActive || state.workflowTestRunning || state.llmUnloading || state.compactionInProgress) {
+  const anyBusy = typeof hasActiveSessionRequest === "function"
+    ? hasActiveSessionRequest()
+    : (state.busy || state.requestActive || state.workflowTestRunning || state.llmUnloading || state.compactionInProgress);
+  if (anyBusy) {
     if (!quiet) appendNotice("Wait for the assistant to finish before unloading the model.");
     return { skipped: true };
   }
