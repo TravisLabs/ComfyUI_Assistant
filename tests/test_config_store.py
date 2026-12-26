@@ -104,6 +104,18 @@ class ConfigStoreTest(unittest.TestCase):
         self.assertTrue(config["ask_approval"])
         self.assertEqual(config["recall_limit"], 0)
 
+    def test_ui_dock_mode_defaults_and_normalizes(self):
+        self.assertEqual(self.store.resolved()["ui"]["dock_mode"], "overview")
+        for mode in ("floating", "sidebar", "overview"):
+            snapshot = self.store.update({"ui": {"dock_mode": mode.upper()}})
+            self.assertEqual(snapshot["ui"]["dock_mode"], mode)
+            self.assertEqual(ConfigStore(self.path).resolved()["ui"]["dock_mode"], mode)
+        self.store.update({"ui": {"dock_mode": "invalid"}})
+        self.assertEqual(self.store.resolved()["ui"]["dock_mode"], "overview")
+        with open(self.path, "w", encoding="utf-8") as handle:
+            json.dump({"ui": None}, handle)
+        self.assertEqual(ConfigStore(self.path).resolved()["ui"], {"dock_mode": "overview"})
+
     def test_update_does_not_keep_caller_owned_values(self):
         values = {"kb": {"embed": {"model": "original"}}}
         self.store.update(values)

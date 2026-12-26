@@ -225,7 +225,7 @@ test("assistant setup returns without waiting for startup reads", () => {
     window: { addEventListener() {} },
     state: { pendingRuns: new Map(), lastOutputs: [] },
     buildUi() {}, installRunCapture() {}, resolveWorkflowKey: () => "id:workflow",
-    startSessionWatcher() {}, setupCanvasCoexistence() {},
+    startSessionWatcher() {}, installOverviewDock() {}, setupCanvasCoexistence() {},
     initializeAssistantData() { startupReadsStarted = true; return new Promise(() => {}); },
   });
   assert.equal(typeof c.setupAssistant, "function");
@@ -980,7 +980,7 @@ test("coverage summary is compact and expanding it exposes every missing node", 
   const content = { textContent: "" };
   const details = { open: false, querySelector: () => content };
   const missing = Array.from({ length: 631 }, (_, i) => `Node${i}`);
-  const c = load(["refreshKbStatus"], {
+  const c = load(["refreshKbStatus", "isAssistantOpen"], {
     state: { dom: { root: { querySelector: selector => selector === "#ccb-kb-status" ? status :
       selector === "#ccb-kb-coverage" ? details : null }, panel: { classList: { contains: () => false } } } },
     api: { fetchApi: async () => ({ json: async () => ({ status: {
@@ -1369,4 +1369,438 @@ test("restorePreviousChat slices relative to archive index when archive is not a
     JSON.parse(JSON.stringify(state.messages.map((m) => m.content))),
     ["prefix", "old", "tail1", "after"]
   );
+});
+
+test("chat launcher uses top actionBarButtons instead of a floating workspace FAB", () => {
+  const markup = source.slice(source.indexOf("function buildUi()"), source.indexOf("function wireUi()"));
+  const css = fs.readFileSync(path.join(__dirname, "../web/chatbot.css"), "utf8");
+  assert.doesNotMatch(markup, /ccb-fab/);
+  assert.doesNotMatch(source, /placePanelNearFab/);
+  assert.doesNotMatch(css, /\.ccb-fab\b/);
+  assert.match(css, /\.ccb-toolbar-icon\s*\{/);
+  assert.match(source, /actionBarButtons:\s*\[\s*\{[\s\S]*?icon:\s*"ccb-toolbar-icon"[\s\S]*?tooltip:\s*"ComfyUI Assistant"[\s\S]*?class:\s*"ccb-toolbar-btn"[\s\S]*?onClick:\s*\(\)\s*=>\s*toggleAssistant\(\)/);
+});
+
+function makeDomNode(tag, attrs = {}) {
+  const classes = new Set();
+  const listeners = new Map();
+  const node = {
+    tagName: tag.toUpperCase(),
+    id: attrs.id || "",
+    type: "",
+    textContent: "",
+    dataset: {},
+    style: {},
+    attributes: new Map(Object.entries(attrs)),
+    children: [],
+    parentElement: null,
+    isConnected: true,
+    classList: {
+      add(...names) { for (const n of names) classes.add(n); },
+      remove(...names) { for (const n of names) classes.delete(n); },
+      contains(name) { return classes.has(name); },
+      toggle(name, force) {
+        const next = force === undefined ? !classes.has(name) : Boolean(force);
+        if (next) classes.add(name);
+        else classes.delete(name);
+        return next;
+      },
+    },
+    setAttribute(key, value) {
+      this.attributes.set(key, String(value));
+      if (key === "id") this.id = String(value);
+    },
+    getAttribute(key) { return this.attributes.get(key) ?? null; },
+    addEventListener(type, handler) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(handler);
+    },
+    dispatch(type, event = {}) {
+      for (const handler of listeners.get(type) || []) handler({ target: this, preventDefault() {}, ...event });
+    },
+    appendChild(child) {
+      if (child.parentElement) {
+        const idx = child.parentElement.children.indexOf(child);
+        if (idx !== -1) child.parentElement.children.splice(idx, 1);
+      }
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    },
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx !== -1) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    },
+    contains(target) {
+      let cur = target;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    },
+    get lastElementChild() { return this.children[this.children.length - 1] || null; },
+    focus() {},
+    click() { this.dispatch("click"); },
+    closest(selector) {
+      let cur = this;
+      while (cur) {
+        if (selector === '[role="tab"]' && cur.getAttribute("role") === "tab") return cur;
+        if (selector === '[data-testid="properties-panel"]' && cur.getAttribute("data-testid") === "properties-panel") return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    },
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] || null;
+    },
+    querySelectorAll(selector) {
+      const results = [];
+      const walk = (el) => {
+        for (const child of el.children) {
+          if (matches(child, selector)) results.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return results;
+    },
+  };
+  function matches(el, selector) {
+    if (selector === '[data-testid="properties-panel"]') return el.getAttribute("data-testid") === "properties-panel";
+    if (selector === '[role="tablist"]') return el.getAttribute("role") === "tablist";
+    if (selector === '[role="tab"]') return el.getAttribute("role") === "tab";
+    if (selector === "#ccb-overview-tab") return el.id === "ccb-overview-tab";
+    if (selector === "#ccb-dock-host") return el.id === "ccb-dock-host";
+    if (selector === ".ccb-toolbar-btn") return el.classList.contains("ccb-toolbar-btn");
+    if (selector === 'button[aria-label="Toggle properties panel"]') {
+      return el.tagName === "BUTTON" && el.getAttribute("aria-label") === "Toggle properties panel";
+    }
+    return false;
+  }
+  return node;
+}
+
+test("syncOverviewDock mounts Assistant as the last Workflow Overview tab and handles tab switching and panel unmount", () => {
+  const body = makeDomNode("body");
+  const toolbarBtn = makeDomNode("button");
+  toolbarBtn.classList.add("ccb-toolbar-btn");
+  body.appendChild(toolbarBtn);
+
+  const root = makeDomNode("div", { id: "ccb-root" });
+  const panel = makeDomNode("div");
+  panel.classList.add("ccb-panel");
+  panel.style = { left: "10px", top: "20px", right: "auto", bottom: "auto" };
+  root.appendChild(panel);
+  body.appendChild(root);
+
+  const overviewPanel = makeDomNode("div", { "data-testid": "properties-panel" });
+  const tablist = makeDomNode("div", { role: "tablist" });
+  const paramsTab = makeDomNode("button", { role: "tab", "data-testid": "panel-tab-parameters", "data-state": "active" });
+  const settingsTab = makeDomNode("button", { role: "tab", "data-testid": "panel-tab-settings", "data-state": "inactive" });
+  tablist.appendChild(paramsTab);
+  tablist.appendChild(settingsTab);
+  overviewPanel.appendChild(tablist);
+  body.appendChild(overviewPanel);
+
+  let openEffects = 0;
+  const state = {
+    docked: false, dockTabActive: false, dockOpenedPanel: false, dockPendingOpen: false, dockSyncing: false,
+    dockPanel: null, dockHost: null, dockTab: null, kbTimer: null,
+    dom: { root, panel, messages: { dataset: {} }, input: { focus() {} } },
+    messages: [],
+  };
+  const doc = {
+    body,
+    createElement: (tag) => makeDomNode(tag),
+    querySelector: (selector) => body.querySelector(selector),
+    querySelectorAll: (selector) => body.querySelectorAll(selector),
+  };
+  const c = load([
+    "isAssistantOpen", "updateToolbarButtonState", "findPropertiesPanel",
+    "createOverviewTabElement", "setDockTabActive", "parkDockedRoot", "syncOverviewDock",
+  ], {
+    document: doc,
+    state,
+    clearTimeout() {},
+    onAssistantOpenEffects() { openEffects += 1; },
+  });
+
+  c.syncOverviewDock();
+  assert.equal(state.docked, true);
+  assert.equal(tablist.lastElementChild.id, "ccb-overview-tab");
+  assert.equal(root.parentElement.id, "ccb-dock-host");
+  assert.equal(root.classList.contains("ccb-docked"), true);
+  assert.equal(panel.style.left, "");
+  assert.equal(panel.style.top, "");
+
+  // Clicking Assistant tab activates docked view and highlights toolbar button.
+  tablist.lastElementChild.dispatch("click");
+  assert.equal(state.dockTabActive, true);
+  assert.equal(overviewPanel.classList.contains("ccb-assistant-active"), true);
+  assert.equal(tablist.lastElementChild.getAttribute("data-state"), "active");
+  assert.equal(toolbarBtn.classList.contains("ccb-toolbar-active"), true);
+  assert.equal(openEffects, 1);
+
+  // Vue re-inserting a native tab after Assistant keeps Assistant at the end.
+  const lateTab = makeDomNode("button", { role: "tab", "data-testid": "panel-tab-info" });
+  tablist.appendChild(lateTab);
+  c.syncOverviewDock();
+  assert.equal(tablist.lastElementChild.id, "ccb-overview-tab");
+  assert.equal(state.dockTabActive, true);
+
+  // Clicking a native tab deactivates Assistant without closing the panel.
+  tablist.dispatch("click", { target: paramsTab });
+  assert.equal(state.dockTabActive, false);
+  assert.equal(overviewPanel.classList.contains("ccb-assistant-active"), false);
+  assert.equal(toolbarBtn.classList.contains("ccb-toolbar-active"), false);
+
+  // Unmounting the properties panel parks #ccb-root safely back onto document.body.
+  tablist.lastElementChild.dispatch("click");
+  assert.equal(state.dockTabActive, true);
+  body.children.splice(body.children.indexOf(overviewPanel), 1);
+  c.syncOverviewDock();
+  assert.equal(state.docked, false);
+  assert.equal(state.dockTabActive, false);
+  assert.equal(root.parentElement, body);
+  assert.equal(root.classList.contains("ccb-parked"), true);
+  assert.equal(toolbarBtn.classList.contains("ccb-toolbar-active"), false);
+});
+
+test("findPropertiesPanelToggleButton skips the close button inside an open properties panel", () => {
+  const body = makeDomNode("body");
+  const overviewPanel = makeDomNode("div", { "data-testid": "properties-panel" });
+  const insideToggle = makeDomNode("button", { "aria-label": "Toggle properties panel" });
+  overviewPanel.appendChild(insideToggle);
+  body.appendChild(overviewPanel);
+
+  const outsideToggle = makeDomNode("button", { "aria-label": "Toggle properties panel" });
+  body.appendChild(outsideToggle);
+
+  const c = load(["findPropertiesPanelToggleButton"], {
+    document: {
+      querySelector: (selector) => body.querySelector(selector),
+      querySelectorAll: (selector) => body.querySelectorAll(selector),
+    },
+  });
+  assert.equal(c.findPropertiesPanelToggleButton(null), outsideToggle);
+  assert.equal(c.findPropertiesPanelToggleButton(overviewPanel), insideToggle);
+});
+
+test("togglePanel opens closed Workflow Overview, closes only when Assistant opened it, and falls back to floating", () => {
+  const body = makeDomNode("body");
+  const root = makeDomNode("div", { id: "ccb-root" });
+  const panel = makeDomNode("div");
+  panel.classList.add("ccb-panel");
+  root.appendChild(panel);
+  body.appendChild(root);
+
+  let toggleClicks = 0;
+  let openEffects = 0;
+  const openBtn = makeDomNode("button", { "aria-label": "Toggle properties panel" });
+  openBtn.addEventListener("click", () => { toggleClicks += 1; });
+  body.appendChild(openBtn);
+
+  const state = {
+    docked: false, dockTabActive: false, dockOpenedPanel: false, dockPendingOpen: false, dockSyncing: false,
+    dockPanel: null, dockHost: null, dockTab: null, kbTimer: null,
+    dom: { root, panel },
+  };
+  const doc = {
+    body,
+    querySelector: (selector) => body.querySelector(selector),
+    querySelectorAll: (selector) => body.querySelectorAll(selector),
+  };
+  const c = load([
+    "isAssistantOpen", "updateToolbarButtonState", "findPropertiesPanel",
+    "findPropertiesPanelToggleButton", "setDockTabActive", "togglePanel", "toggleAssistant",
+  ], {
+    document: doc,
+    state,
+    clearTimeout() {},
+    setTimeout() {},
+    syncOverviewDock() {},
+    onAssistantOpenEffects() { openEffects += 1; },
+  });
+
+  // Closed Workflow Overview with toggle button -> triggers native open and marks pending.
+  c.togglePanel(true);
+  assert.equal(toggleClicks, 1);
+  assert.equal(state.dockPendingOpen, true);
+  assert.equal(state.dockOpenedPanel, true);
+
+  // When already docked and opened by Assistant -> closing deactivates and clicks close toggle.
+  const overviewPanel = makeDomNode("div", { "data-testid": "properties-panel" });
+  const closeBtn = makeDomNode("button", { "aria-label": "Toggle properties panel" });
+  let closeClicks = 0;
+  closeBtn.addEventListener("click", () => { closeClicks += 1; });
+  overviewPanel.appendChild(closeBtn);
+  body.appendChild(overviewPanel);
+  state.docked = true;
+  state.dockTabActive = true;
+  state.dockPanel = overviewPanel;
+  state.dockHost = makeDomNode("div");
+  overviewPanel.appendChild(state.dockHost);
+  c.togglePanel(false);
+  assert.equal(state.dockTabActive, false);
+  assert.equal(closeClicks, 1);
+
+  // Fallback floating mode when no properties panel or toggle button exists.
+  body.children.splice(body.children.indexOf(openBtn), 1);
+  body.children.splice(body.children.indexOf(overviewPanel), 1);
+  state.docked = false;
+  state.dockPanel = null;
+  state.dockHost = null;
+  c.togglePanel(true);
+  assert.equal(panel.classList.contains("ccb-open"), true);
+  assert.equal(openEffects, 1);
+  c.togglePanel(false);
+  assert.equal(panel.classList.contains("ccb-open"), false);
+});
+
+test("applyDockMode switches between overview, floating, and sidebar modes preserving root", () => {
+  const body = makeDomNode("body");
+  const toolbarBtn = makeDomNode("button");
+  toolbarBtn.classList.add("ccb-toolbar-btn");
+  body.appendChild(toolbarBtn);
+
+  const root = makeDomNode("div", { id: "ccb-root" });
+  const panel = makeDomNode("div");
+  panel.classList.add("ccb-panel");
+  panel.style = { left: "", top: "", right: "", bottom: "" };
+  root.appendChild(panel);
+  body.appendChild(root);
+
+  const overviewPanel = makeDomNode("div", { "data-testid": "properties-panel" });
+  const tablist = makeDomNode("div", { role: "tablist" });
+  overviewPanel.appendChild(tablist);
+  body.appendChild(overviewPanel);
+
+  let registeredTab = null;
+  let sidebarCleanup = null;
+  let sidebarContainer = null;
+  let unregisteredId = null;
+  const executedCommands = [];
+  let restoredPositions = 0;
+
+  const app = {
+    extensionManager: {
+      registerSidebarTab(def) { registeredTab = def; },
+      unregisterSidebarTab(id) {
+        unregisteredId = id;
+        registeredTab = null;
+        if (sidebarCleanup) {
+          const fn = sidebarCleanup;
+          sidebarCleanup = null;
+          fn();
+        }
+      },
+      command: {
+        execute(cmd) {
+          executedCommands.push(cmd);
+          if (cmd === "Workspace.ToggleSidebarTab.comfyui-assistant" && registeredTab) {
+            if (sidebarCleanup) {
+              const fn = sidebarCleanup;
+              sidebarCleanup = null;
+              fn();
+            } else {
+              sidebarContainer = makeDomNode("div");
+              body.appendChild(sidebarContainer);
+              sidebarCleanup = registeredTab.render(sidebarContainer);
+            }
+          }
+        },
+      },
+    },
+  };
+
+  const state = {
+    config: { ui: { dock_mode: "overview" } },
+    docked: false, dockMode: "overview", dockTabActive: false, dockOpenedPanel: false, dockPendingOpen: false,
+    dockSyncing: false, dockPanel: null, dockHost: null, dockTab: null,
+    sidebarRegistered: false, sidebarContainer: null, sidebarActive: false,
+    kbTimer: null, dom: { root, panel },
+  };
+  const doc = {
+    body,
+    createElement: (tag) => makeDomNode(tag),
+    querySelector: (selector) => body.querySelector(selector),
+    querySelectorAll: (selector) => body.querySelectorAll(selector),
+  };
+  const c = load([
+    "getDockMode", "isAssistantOpen", "updateToolbarButtonState", "findPropertiesPanel",
+    "findPropertiesPanelToggleButton", "createOverviewTabElement", "setDockTabActive",
+    "parkDockedRoot", "syncOverviewDock", "unmountOverviewDock", "unregisterSidebarDock",
+    "ensureSidebarTab", "executeSidebarToggle", "applyDockMode", "togglePanel",
+  ], {
+    SIDEBAR_TAB_ID: "comfyui-assistant",
+    app,
+    document: doc,
+    state,
+    clearTimeout() {},
+    setTimeout() {},
+    installOverviewDock() { c.syncOverviewDock(); },
+    restorePosition(el) {
+      restoredPositions += 1;
+      el.style.left = "42px";
+      el.style.top = "84px";
+    },
+    onAssistantOpenEffects() {},
+  });
+
+  // Start docked in Workflow Overview and open.
+  c.applyDockMode("overview", { silent: true });
+  c.togglePanel(true);
+  assert.equal(state.docked, true);
+  assert.equal(state.dockTabActive, true);
+  assert.equal(root.parentElement.id, "ccb-dock-host");
+  assert.ok(overviewPanel.querySelector("#ccb-overview-tab"));
+
+  // Switch overview -> floating while open.
+  state.config.ui.dock_mode = "floating";
+  c.applyDockMode("floating");
+  assert.equal(state.docked, false);
+  assert.equal(overviewPanel.querySelector("#ccb-overview-tab"), null);
+  assert.equal(overviewPanel.classList.contains("ccb-assistant-active"), false);
+  assert.equal(root.parentElement, body);
+  assert.equal(root.classList.contains("ccb-docked"), false);
+  assert.equal(panel.classList.contains("ccb-open"), true);
+  assert.equal(panel.style.left, "42px");
+  assert.equal(restoredPositions, 1);
+
+  // Switch floating -> sidebar while open.
+  state.config.ui.dock_mode = "sidebar";
+  c.applyDockMode("sidebar");
+  assert.ok(registeredTab);
+  assert.equal(registeredTab.id, "comfyui-assistant");
+  assert.deepEqual(executedCommands, ["Workspace.ToggleSidebarTab.comfyui-assistant"]);
+  assert.equal(state.sidebarActive, true);
+  assert.equal(root.parentElement, sidebarContainer);
+  assert.equal(root.classList.contains("ccb-docked"), true);
+  assert.equal(root.classList.contains("ccb-sidebar"), true);
+  assert.equal(panel.classList.contains("ccb-open"), false);
+  assert.equal(panel.style.left, "");
+  assert.equal(c.isAssistantOpen(), true);
+
+  // Switching to another sidebar tab triggers cleanup and parks #ccb-root safely.
+  const cleanup = sidebarCleanup;
+  sidebarCleanup = null;
+  cleanup();
+  assert.equal(state.sidebarActive, false);
+  assert.equal(root.parentElement, body);
+  assert.equal(root.classList.contains("ccb-parked"), true);
+  assert.equal(c.isAssistantOpen(), false);
+
+  // Toggling via toolbar re-opens sidebar tab; switching back to overview unregisters it.
+  c.togglePanel(true);
+  assert.equal(state.sidebarActive, true);
+  state.config.ui.dock_mode = "overview";
+  c.applyDockMode("overview");
+  assert.equal(unregisteredId, "comfyui-assistant");
+  assert.equal(state.sidebarRegistered, false);
+  assert.equal(state.docked, true);
+  assert.equal(state.dockTabActive, true);
+  assert.equal(root.parentElement.id, "ccb-dock-host");
 });

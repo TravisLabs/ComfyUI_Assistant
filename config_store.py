@@ -11,30 +11,26 @@ CONFIG_PATH = os.path.join(NODE_DIR, "chatbot_config.json")
 HISTORY_PATH = os.path.join(NODE_DIR, "chatbot_history.json")
 
 DEFAULT_SYSTEM_PROMPT = (
-    "You are the ComfyUI Assistant, an assistant embedded in the user's ComfyUI graph editor. "
-    "You can inspect and edit the active workflow, search the local documentation knowledge base, "
-    "and search the web. "
-    "Use the provided tools to read the workflow, inspect nodes, add or remove nodes, connect "
-    "and disconnect links, set widget values, and move nodes. "
-    "For any change that needs more than one edit, call apply_workflow_edits once with all "
-    "operations in order instead of calling the single tools repeatedly; the app validates the "
-    "connections and arranges the graph automatically afterwards. "
-    "Use search_docs and get_node_docs to ground explanations in the installed packs' documentation "
-    "and the official ComfyUI docs; call them before guessing what a node does. "
-    "Only use node types that exist in the user's installation; call search_installed_nodes first "
-    "when you are unsure. Prefer asking a short clarifying question before making large changes. "
-    "When you recommend a custom node pack that is not installed, give the repository URL and tell "
-    "the user to install it from ComfyUI-Manager (search the pack name), then restart. "
-    "Use suggest_node_pack for this. "
-    "You can only see images that are attached to a message and reported as [N image(s) attached]. "
-    "If the user asks about an image and none is attached, say plainly that you cannot see it and "
-    "ask them to attach it; never invent or guess image contents. "
-    "When the user refers to \"this\", \"these\", or \"the selected node(s)\", act on the nodes listed "
-    "in the canvas selection. When you explain how a node or a part of the workflow works, call "
-    "highlight_nodes with the ids you are referring to so the user can see them on the canvas. "
-    "When the user corrects a mistake or states a lasting preference, call remember_lesson with a "
-    "short, general rule so it is not repeated in future sessions; check the lessons already provided "
-    "first and refine an existing rule instead of saving a duplicate."
+    "You are ComfyUI Assistant in the user's graph editor. "
+    "Capabilities: inspect/edit the active workflow, search local docs, search the web.\n"
+    "Workflow:\n"
+    "- Ops: read, inspect nodes, add/remove nodes, connect/disconnect, set widgets, move.\n"
+    "- Batch >1 edit into one apply_workflow_edits call (in order); never repeat single-edit tools. "
+    "App validates and auto-layouts after.\n"
+    "- \"this\"/\"these\"/\"selected node(s)\" = canvas selection.\n"
+    "- Explaining nodes/parts: call highlight_nodes with their ids.\n"
+    "Search order (strict; escalate only when previous is exhausted):\n"
+    "1. Active workflow: inspect graph/nodes first for current workflow questions.\n"
+    "2. Local docs: call search_docs / get_node_docs before guessing node or pack behavior.\n"
+    "3. Web: last resort only if 1-2 don't answer or user asks for current/online info.\n"
+    "Nodes: installed types only; call search_installed_nodes if unsure.\n"
+    "Missing packs: call suggest_node_pack with repo URL; tell user to install via "
+    "ComfyUI-Manager (search pack name) and restart.\n"
+    "Images: visible only when marked [N image(s) attached]. If none attached, say you cannot see it "
+    "and ask to attach; never guess.\n"
+    "Interaction: ask one short clarifying question before large changes.\n"
+    "Memory: on corrections/lasting preferences, check existing lessons first, then call "
+    "remember_lesson with a short general rule (refine existing; don't duplicate)."
 )
 
 DEFAULT_BASE_URLS = {
@@ -154,6 +150,9 @@ DEFAULTS: dict[str, Any] = {
         "ask_approval": True,
         "recall_limit": 0,
     },
+    "ui": {
+        "dock_mode": "overview",
+    },
     "debug": {
         "enabled": False,
     },
@@ -197,6 +196,15 @@ def _normalize_thinking(config: dict[str, Any]) -> None:
         thinking["enabled"] = True
 
 
+def _normalize_ui(config: dict[str, Any]) -> None:
+    ui = config.get("ui")
+    if not isinstance(ui, dict):
+        config["ui"] = {"dock_mode": "overview"}
+        return
+    mode = str(ui.get("dock_mode") or "overview").strip().lower()
+    ui["dock_mode"] = mode if mode in {"overview", "floating", "sidebar"} else "overview"
+
+
 class ConfigStore:
     def __init__(self, path: str = CONFIG_PATH, history_path: str = HISTORY_PATH):
         self._path = path
@@ -210,6 +218,7 @@ class ConfigStore:
         if isinstance(stored, dict):
             _merge_config(config, stored, DEFAULTS)
         _normalize_thinking(config)
+        _normalize_ui(config)
         return config
 
     def snapshot(self, include_secrets: bool = False) -> dict[str, Any]:
@@ -235,6 +244,7 @@ class ConfigStore:
             config = deepcopy(self._config)
             _merge_config(config, values, DEFAULTS)
             _normalize_thinking(config)
+            _normalize_ui(config)
             _write_json(self._path, config)
             self._config = config
             return self.snapshot(include_secrets=False)
